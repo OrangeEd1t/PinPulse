@@ -29,12 +29,13 @@
       "template": "ETH ${$.data.1027.quotes.USD.price:0.00}"
     }
   ],
-  "windowFixedWidth": 0,
-  "windowMinWidth": 190,
-  "windowMaxWidth": 520,
+  "windowMaxWidth": 0,
+  "windowMaxHeight": 0,
   "windowFontFamily": "Microsoft YaHei UI",
   "windowFontSize": 10,
   "windowFontBold": false,
+  "windowFontColor": "#000000",
+  "windowTextWrap": true,
   "windowBackgroundColor": "#FFFFFF",
   "windowBackgroundTransparent": true
 }

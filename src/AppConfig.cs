@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -23,12 +23,12 @@ namespace PinPulse
         public string TaskbarAnchor;
         public int TaskbarOffsetX;
         public int TaskbarOffsetY;
-        public int TaskbarFixedWidth;
-        public int TaskbarMinWidth;
         public int TaskbarMaxWidth;
+        public int WindowMaxHeight;
         public string TaskbarFontFamily;
         public int TaskbarFontSize;
         public bool TaskbarFontBold;
+        public string WindowFontColor;
         public bool WindowTextWrap;
         public string WindowBackgroundColor;
         public bool WindowBackgroundTransparent;
@@ -53,13 +53,13 @@ namespace PinPulse
             TaskbarAnchor = "left";
             TaskbarOffsetX = 280;
             TaskbarOffsetY = 0;
-            TaskbarFixedWidth = 0;
-            TaskbarMinWidth = 190;
-            TaskbarMaxWidth = 520;
+            TaskbarMaxWidth = 0;
+            WindowMaxHeight = 0;
             TaskbarFontFamily = "Microsoft YaHei UI";
             TaskbarFontSize = 10;
             TaskbarFontBold = false;
-            WindowTextWrap = false;
+            WindowFontColor = "#000000";
+            WindowTextWrap = true;
             WindowBackgroundColor = "#FFFFFF";
             WindowBackgroundTransparent = true;
             WindowLeft = Int32.MinValue;
@@ -102,22 +102,22 @@ namespace PinPulse
                 config.TaskbarAnchor = NormalizeAnchor(GetString(root, "taskbarAnchor", config.TaskbarAnchor));
                 config.TaskbarOffsetX = Clamp(GetInt(root, "taskbarOffsetX", config.TaskbarOffsetX), -4000, 4000);
                 config.TaskbarOffsetY = Clamp(GetInt(root, "taskbarOffsetY", config.TaskbarOffsetY), -4000, 4000);
-                config.TaskbarFixedWidth = Clamp(GetInt(root, "windowFixedWidth", GetInt(root, "taskbarFixedWidth", config.TaskbarFixedWidth)), 0, 4000);
-                config.TaskbarMinWidth = Clamp(GetInt(root, "windowMinWidth", GetInt(root, "taskbarMinWidth", config.TaskbarMinWidth)), 80, 4000);
-                config.TaskbarMaxWidth = Clamp(GetInt(root, "windowMaxWidth", GetInt(root, "taskbarMaxWidth", config.TaskbarMaxWidth)), 80, 4000);
+                // Older fixed widths become a width limit; minimum widths no longer apply.
+                int legacyFixedWidth = GetInt(root, "windowFixedWidth", GetInt(root, "taskbarFixedWidth", 0));
+                int configuredMaxWidth = legacyFixedWidth > 0 ? legacyFixedWidth
+                    : GetInt(root, "windowMaxWidth", GetInt(root, "taskbarMaxWidth", config.TaskbarMaxWidth));
+                config.TaskbarMaxWidth = configuredMaxWidth <= 0 ? 0 : Clamp(configuredMaxWidth, 80, 4000);
+                int configuredMaxHeight = GetInt(root, "windowMaxHeight", config.WindowMaxHeight);
+                config.WindowMaxHeight = configuredMaxHeight <= 0 ? 0 : Clamp(configuredMaxHeight, 28, 4000);
                 config.TaskbarFontFamily = GetString(root, "windowFontFamily", GetString(root, "taskbarFontFamily", config.TaskbarFontFamily));
                 config.TaskbarFontSize = Clamp(GetInt(root, "windowFontSize", GetInt(root, "taskbarFontSize", config.TaskbarFontSize)), 6, 36);
+                config.WindowFontColor = NormalizeColorHex(GetString(root, "windowFontColor", config.WindowFontColor), config.WindowFontColor);
                 config.TaskbarFontBold = GetBool(root, "windowFontBold", GetBool(root, "taskbarFontBold", config.TaskbarFontBold));
                 config.WindowTextWrap = GetBool(root, "windowTextWrap", GetBool(root, "taskbarTextWrap", config.WindowTextWrap));
                 config.WindowBackgroundColor = NormalizeColorHex(GetString(root, "windowBackgroundColor", GetString(root, "taskbarBackgroundColor", config.WindowBackgroundColor)), config.WindowBackgroundColor);
                 config.WindowBackgroundTransparent = GetBool(root, "windowBackgroundTransparent", GetBool(root, "taskbarBackgroundTransparent", config.WindowBackgroundTransparent));
                 config.WindowLeft = GetOptionalInt(root, "windowLeft", config.WindowLeft, -32000, 32000);
                 config.WindowTop = GetOptionalInt(root, "windowTop", config.WindowTop, -32000, 32000);
-                if (config.TaskbarMaxWidth < config.TaskbarMinWidth)
-                {
-                    config.TaskbarMaxWidth = config.TaskbarMinWidth;
-                }
-
                 object symbolsValue;
                 if (root.TryGetValue("symbols", out symbolsValue))
                 {
@@ -178,12 +178,12 @@ namespace PinPulse
             root["displayTemplate"] = String.IsNullOrEmpty(DisplayTemplate) ? "{items}" : DisplayTemplate;
             root["itemSeparator"] = ItemSeparator;
             root["startWithWindows"] = StartWithWindows;
-            root["windowFixedWidth"] = Clamp(TaskbarFixedWidth, 0, 4000);
-            root["windowMinWidth"] = Clamp(TaskbarMinWidth, 80, 4000);
-            root["windowMaxWidth"] = Clamp(Math.Max(TaskbarMaxWidth, TaskbarMinWidth), 80, 4000);
+            root["windowMaxWidth"] = TaskbarMaxWidth <= 0 ? 0 : Clamp(TaskbarMaxWidth, 80, 4000);
+            root["windowMaxHeight"] = WindowMaxHeight <= 0 ? 0 : Clamp(WindowMaxHeight, 28, 4000);
             root["windowFontFamily"] = String.IsNullOrWhiteSpace(TaskbarFontFamily) ? "Microsoft YaHei UI" : TaskbarFontFamily;
             root["windowFontSize"] = Clamp(TaskbarFontSize, 6, 36);
             root["windowFontBold"] = TaskbarFontBold;
+            root["windowFontColor"] = NormalizeColorHex(WindowFontColor, "#000000");
             root["windowTextWrap"] = WindowTextWrap;
             root["windowBackgroundColor"] = NormalizeColorHex(WindowBackgroundColor, "#FFFFFF");
             root["windowBackgroundTransparent"] = WindowBackgroundTransparent;

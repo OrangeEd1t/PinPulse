@@ -10,7 +10,7 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 - 支持类 JSONPath 的数据提取与数字格式化
 - 每个监控项可单独设置刷新间隔和超时时间
 - 刷新失败时保留最近一次成功结果
-- 可拖动、始终置顶的悬浮窗，支持自动或固定宽度
+- 可拖动、始终置顶的悬浮窗；Windows 支持按内容调整尺寸，并可限制最大宽度和高度
 - 可配置字体、换行、背景颜色和透明背景
 - 支持中文和英文界面
 - Windows 和 macOS 均支持登录时启动
@@ -42,8 +42,9 @@ Windows 操作方式：
 - 按住鼠标左键拖动悬浮文字。
 - 右键单击系统托盘图标，可显示/隐藏窗口、立即刷新、打开设置、打开配置目录或退出。
 - 双击托盘图标可打开设置。
-- **常规**页用于设置语言、默认刷新/超时、开机启动及整体显示文本。
-- **窗口**页用于设置宽度、字体、换行、背景颜色和透明度。
+- **通用**页用于设置语言、开机启动和默认刷新/超时。
+- **显示内容**页用于设置整体显示格式、模板和项间分隔。
+- **窗口样式**页用于设置尺寸、换行、字体和背景；条件选项按需显示。
 - **监控项**页用于新增、复制、排序、启用、测试和编辑数据源。
 
 ### macOS
@@ -93,13 +94,13 @@ open dist/macos/PinPulse.app
       "template": "BTC ${$.data.1.quotes.USD.price:0.00}"
     }
   ],
-  "windowFixedWidth": 0,
-  "windowMinWidth": 190,
-  "windowMaxWidth": 520,
+  "windowMaxWidth": 0,
+  "windowMaxHeight": 0,
   "windowFontFamily": "Microsoft YaHei UI",
   "windowFontSize": 10,
   "windowFontBold": false,
-  "windowTextWrap": false,
+  "windowFontColor": "#000000",
+  "windowTextWrap": true,
   "windowBackgroundColor": "#FFFFFF",
   "windowBackgroundTransparent": true
 }
@@ -115,9 +116,9 @@ open dist/macos/PinPulse.app
 | `displayTemplate` | 最终显示格式；通过 Windows 设置保存时必须包含 `{items}` |
 | `itemSeparator` | 各监控项结果之间的分隔文本；支持 `\n`、`\t` 转义 |
 | `startWithWindows` | 在两个平台上控制登录时启动；为兼容既有配置而保留了这个历史字段名 |
-| `windowFixedWidth` | 固定宽度（像素）；设为 `0` 时自动调整宽度 |
-| `windowMinWidth` / `windowMaxWidth` | 自动调整宽度时的最小值和最大值 |
-| `windowFontFamily` / `windowFontSize` / `windowFontBold` | 悬浮窗字体设置 |
+| `windowMaxWidth` | Windows 最大宽度（像素）；`0` 表示随内容自动调整，达到上限后按换行设置换行或裁切 |
+| `windowMaxHeight` | 最大高度（像素）；`0` 表示自动高度，换行后超出上限的内容会被裁切 |
+| `windowFontFamily` / `windowFontSize` / `windowFontColor` / `windowFontBold` | 悬浮窗字体设置 |
 | `windowTextWrap` | 是否允许多行换行 |
 | `windowBackgroundColor` | `#RRGGBB` 格式的背景颜色 |
 | `windowBackgroundTransparent` | 为 `true` 时使用透明背景 |

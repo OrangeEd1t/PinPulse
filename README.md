@@ -10,7 +10,7 @@ PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. 
 - JSONPath-like value extraction and numeric formatting
 - Independent refresh interval and timeout for each monitor item
 - Cached last-known values when a refresh fails
-- Draggable, always-on-top window with automatic or fixed width
+- Draggable, always-on-top window; Windows sizes to content with optional maximum width and height
 - Configurable font, wrapping, background color, and transparency
 - Chinese and English interface text
 - Start-at-login support on Windows and macOS
@@ -42,9 +42,10 @@ Windows controls:
 - Drag the floating text with the left mouse button.
 - Right-click the tray icon to show/hide the window, refresh, open Settings, open the config folder, or exit.
 - Double-click the tray icon to open Settings.
-- Use the **General** tab for language, default timing, startup, and combined display text.
-- Use the **Window** tab for width, font, wrapping, color, and transparency.
-- Use the **Monitor Items** tab to add, duplicate, reorder, enable, test, and edit data sources.
+- Use **General** for language, startup, and default refresh/timeout.
+- Use **Content** for the combined display format, template, and item separator.
+- Use **Window** for size, wrapping, typography, and background; conditional options appear when needed.
+- Use **Monitor Items** to add, duplicate, reorder, enable, test, and edit data sources.
 
 ### macOS
 
@@ -93,13 +94,13 @@ Start with [`config.example.json`](config.example.json). Windows writes its acti
       "template": "BTC ${$.data.1.quotes.USD.price:0.00}"
     }
   ],
-  "windowFixedWidth": 0,
-  "windowMinWidth": 190,
-  "windowMaxWidth": 520,
+  "windowMaxWidth": 0,
+  "windowMaxHeight": 0,
   "windowFontFamily": "Microsoft YaHei UI",
   "windowFontSize": 10,
   "windowFontBold": false,
-  "windowTextWrap": false,
+  "windowFontColor": "#000000",
+  "windowTextWrap": true,
   "windowBackgroundColor": "#FFFFFF",
   "windowBackgroundTransparent": true
 }
@@ -115,9 +116,9 @@ Start with [`config.example.json`](config.example.json). Windows writes its acti
 | `displayTemplate` | Final display format; must include `{items}` when saved through Windows Settings |
 | `itemSeparator` | Text placed between rendered items; `\n` and `\t` escapes are supported |
 | `startWithWindows` | Controls startup on both platforms; the historical key name is retained for schema compatibility |
-| `windowFixedWidth` | Fixed width in pixels; `0` enables automatic width |
-| `windowMinWidth` / `windowMaxWidth` | Bounds used by automatic sizing |
-| `windowFontFamily` / `windowFontSize` / `windowFontBold` | Floating-window font settings |
+| `windowMaxWidth` | Windows maximum width in pixels; `0` follows content automatically. At the limit, text wraps or clips according to the wrapping setting |
+| `windowMaxHeight` | Maximum height in pixels; `0` keeps automatic height. Wrapped text beyond the limit is clipped |
+| `windowFontFamily` / `windowFontSize` / `windowFontColor` / `windowFontBold` | Floating-window font settings |
 | `windowTextWrap` | Enables multi-line wrapping |
 | `windowBackgroundColor` | Background color in `#RRGGBB` format |
 | `windowBackgroundTransparent` | Makes the window background transparent when `true` |

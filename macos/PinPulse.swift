@@ -294,7 +294,8 @@ private final class MonitorWindowController: NSObject, NSWindowDelegate {
             with: NSSize(width: wrapWidth, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attributes)
-        let height = max(28, ceil((config.windowTextWrap ? wrappedBounds.height : bounds.height) + paddingY))
+        let naturalHeight = max(28, ceil((config.windowTextWrap ? wrappedBounds.height : bounds.height) + paddingY))
+        let height = config.windowMaxHeight > 0 ? min(naturalHeight, CGFloat(config.windowMaxHeight)) : naturalHeight
         var frame = panel.frame
         frame.size = NSSize(width: ceil(width), height: height)
         panel.setFrame(frame, display: true)
@@ -353,6 +354,7 @@ private struct AppConfig {
     var windowFixedWidth: Int
     var windowMinWidth: Int
     var windowMaxWidth: Int
+    var windowMaxHeight: Int
     var windowFontFamily: String
     var windowFontSize: Int
     var windowFontBold: Bool
@@ -374,10 +376,11 @@ private struct AppConfig {
             windowFixedWidth: 0,
             windowMinWidth: 190,
             windowMaxWidth: 520,
+            windowMaxHeight: 0,
             windowFontFamily: "PingFang SC",
             windowFontSize: 10,
             windowFontBold: false,
-            windowTextWrap: false,
+            windowTextWrap: true,
             windowBackgroundColor: "#FFFFFF",
             windowBackgroundTransparent: true,
             windowLeft: nil,
@@ -412,6 +415,8 @@ private struct AppConfig {
         windowFixedWidth = Self.clamp(Self.int(dictionary, "windowFixedWidth", Self.int(dictionary, "taskbarFixedWidth", fallback.windowFixedWidth)), 0, 4000)
         windowMinWidth = Self.clamp(Self.int(dictionary, "windowMinWidth", Self.int(dictionary, "taskbarMinWidth", fallback.windowMinWidth)), 80, 4000)
         windowMaxWidth = Self.clamp(Self.int(dictionary, "windowMaxWidth", Self.int(dictionary, "taskbarMaxWidth", fallback.windowMaxWidth)), 80, 4000)
+        let configuredMaxHeight = Self.int(dictionary, "windowMaxHeight", fallback.windowMaxHeight)
+        windowMaxHeight = configuredMaxHeight <= 0 ? 0 : Self.clamp(configuredMaxHeight, 28, 4000)
         windowFontFamily = Self.string(dictionary, "windowFontFamily", Self.string(dictionary, "taskbarFontFamily", fallback.windowFontFamily))
         windowFontSize = Self.clamp(Self.int(dictionary, "windowFontSize", Self.int(dictionary, "taskbarFontSize", fallback.windowFontSize)), 6, 36)
         windowFontBold = Self.bool(dictionary, "windowFontBold", Self.bool(dictionary, "taskbarFontBold", fallback.windowFontBold))
@@ -442,6 +447,7 @@ private struct AppConfig {
         windowFixedWidth: Int,
         windowMinWidth: Int,
         windowMaxWidth: Int,
+        windowMaxHeight: Int,
         windowFontFamily: String,
         windowFontSize: Int,
         windowFontBold: Bool,
@@ -460,6 +466,7 @@ private struct AppConfig {
         self.windowFixedWidth = windowFixedWidth
         self.windowMinWidth = windowMinWidth
         self.windowMaxWidth = windowMaxWidth
+        self.windowMaxHeight = windowMaxHeight
         self.windowFontFamily = windowFontFamily
         self.windowFontSize = windowFontSize
         self.windowFontBold = windowFontBold
@@ -482,6 +489,7 @@ private struct AppConfig {
             "windowFixedWidth": windowFixedWidth,
             "windowMinWidth": windowMinWidth,
             "windowMaxWidth": max(windowMaxWidth, windowMinWidth),
+            "windowMaxHeight": windowMaxHeight,
             "windowFontFamily": windowFontFamily,
             "windowFontSize": windowFontSize,
             "windowFontBold": windowFontBold,

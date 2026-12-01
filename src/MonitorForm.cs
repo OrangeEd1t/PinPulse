@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -29,12 +29,12 @@ namespace PinPulse
         private Point dragOffset;
         private string displayText = "BTC --   ETH --";
         private Color displayColor = Color.Black;
+        private bool displayIsError;
         private Color windowBackgroundColor = Color.White;
         private bool windowBackgroundTransparent = true;
         private bool windowTextWrap;
-        private int fixedWidth;
-        private int minWidth = 260;
-        private int maxWidth = 520;
+        private int maxWidth;
+        private int maxHeight;
 
         public MonitorForm()
             : this(null, null)
@@ -57,6 +57,7 @@ namespace PinPulse
             BackColor = Color.Black;
             ForeColor = Color.Black;
             Font = CreateDisplayFont(config);
+            displayColor = displayIsError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             Height = 34;
             Width = 420;
             Padding = new Padding(10, 4, 10, 4);
@@ -157,7 +158,8 @@ namespace PinPulse
             }
 
             displayText = String.IsNullOrEmpty(text) ? "" : text;
-            displayColor = isError ? Color.FromArgb(190, 30, 30) : Color.Black;
+            displayIsError = isError;
+            displayColor = isError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             if (isSettingsOpen)
             {
                 return;
@@ -176,10 +178,10 @@ namespace PinPulse
             }
 
             this.config = config;
-            fixedWidth = Clamp(config.TaskbarFixedWidth, 0, 4000);
-            minWidth = Clamp(config.TaskbarMinWidth, 260, 4000);
-            maxWidth = Clamp(Math.Max(config.TaskbarMaxWidth, minWidth), 260, 4000);
+            maxWidth = config.TaskbarMaxWidth <= 0 ? 0 : Clamp(config.TaskbarMaxWidth, 80, 4000);
+            maxHeight = config.WindowMaxHeight <= 0 ? 0 : Clamp(config.WindowMaxHeight, 28, 4000);
             Font = CreateDisplayFont(config);
+            displayColor = displayIsError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             windowBackgroundColor = ParseColor(config.WindowBackgroundColor, Color.White);
             windowBackgroundTransparent = config.WindowBackgroundTransparent;
             windowTextWrap = config.WindowTextWrap;
@@ -543,9 +545,8 @@ namespace PinPulse
                     SizeF singleLineSize = graphics.MeasureString(displayText, Font, Int32.MaxValue, singleLineFormat);
                     int singleLineWidth = (int)Math.Ceiling(singleLineSize.Width);
 
-                    targetWidth = fixedWidth > 0
-                        ? fixedWidth
-                        : Math.Max(minWidth, Math.Min(maxWidth, singleLineWidth + Padding.Horizontal + 8));
+                    int naturalWidth = Math.Max(80, singleLineWidth + Padding.Horizontal + 8);
+                    targetWidth = maxWidth > 0 ? Math.Min(naturalWidth, maxWidth) : naturalWidth;
 
                     if (windowTextWrap)
                     {
@@ -564,7 +565,8 @@ namespace PinPulse
             }
 
             Width = targetWidth;
-            Height = Math.Max(28, targetHeight + Padding.Vertical + 4);
+            int naturalHeight = Math.Max(28, targetHeight + Padding.Vertical + 4);
+            Height = maxHeight > 0 ? Math.Min(naturalHeight, maxHeight) : naturalHeight;
         }
 
         private void RenderLayeredWindow()
@@ -612,6 +614,11 @@ namespace PinPulse
                     using (StringFormat format = CreateDisplayStringFormat(windowTextWrap))
                     using (Brush brush = new SolidBrush(displayColor))
                     {
+                        if (windowTextWrap && maxHeight > 0)
+                        {
+                            format.LineAlignment = StringAlignment.Near;
+                        }
+
                         RectangleF rect = new RectangleF(
                             Padding.Left,
                             Padding.Top,

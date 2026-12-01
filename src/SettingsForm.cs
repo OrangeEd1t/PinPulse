@@ -1,6 +1,7 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -27,21 +28,16 @@ namespace PinPulse
         private readonly TextBox itemSeparatorTextBox;
         private readonly Label itemSeparatorHintLabel;
         private readonly Label displayPreviewLabel;
-        private readonly RadioButton taskbarAutoWidthRadioButton;
-        private readonly RadioButton taskbarFixedWidthRadioButton;
-        private readonly Label taskbarFixedWidthLabel;
-        private readonly Label taskbarFixedWidthUnitLabel;
-        private readonly Label taskbarMinWidthLabel;
-        private readonly Label taskbarMinWidthUnitLabel;
-        private readonly Label taskbarMaxWidthLabel;
-        private readonly Label taskbarMaxWidthUnitLabel;
-        private readonly NumericUpDown taskbarFixedWidthNumeric;
-        private readonly NumericUpDown taskbarMinWidthNumeric;
-        private readonly NumericUpDown taskbarMaxWidthNumeric;
+        private readonly CheckBox windowLimitWidthCheckBox;
+        private readonly NumericUpDown windowMaxWidthNumeric;
+        private readonly NumericUpDown windowMaxHeightNumeric;
+        private readonly CheckBox windowLimitHeightCheckBox;
         private readonly Label taskbarWidthHintLabel;
         private readonly ComboBox taskbarFontFamilyComboBox;
         private readonly NumericUpDown taskbarFontSizeNumeric;
         private readonly CheckBox taskbarFontBoldCheckBox;
+        private readonly TextBox windowFontColorTextBox;
+        private readonly Panel windowFontColorPreviewPanel;
         private readonly CheckBox windowTextWrapCheckBox;
         private readonly TextBox windowBackgroundColorTextBox;
         private readonly Panel windowBackgroundPreviewPanel;
@@ -75,6 +71,19 @@ namespace PinPulse
         private readonly GroupBox itemRequestGroupBox;
         private readonly GroupBox itemPreviewGroupBox;
         private readonly List<InputLabelBinding> inputLabelBindings = new List<InputLabelBinding>();
+        private readonly List<Panel> settingsPages = new List<Panel>();
+        private readonly List<Button> navigationButtons = new List<Button>();
+        private Label pageTitle;
+        private Label pageDescription;
+        private GroupBox windowSizeGroup;
+        private GroupBox windowAppearanceGroup;
+        private GroupBox windowBackgroundGroup;
+        private Label heightHintLabel;
+        private Label windowWrapHintLabel;
+        private CheckBox advancedRequestCheckBox;
+        private Label emptyItemsLabel;
+        private bool layoutReady;
+        private float layoutScale = 1F;
 
         private int currentItemIndex = -1;
         private bool loadingItem;
@@ -103,41 +112,44 @@ namespace PinPulse
             MaximizeBox = false;
             MinimizeBox = false;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(920, 650);
+            ClientSize = new Size(1020, 690);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            BackColor = Color.FromArgb(245, 247, 251);
+            ForeColor = Color.FromArgb(35, 45, 62);
+            Label brand = AddLabel(this, "PinPulse", 20, 22, 112);
+            brand.Font = new Font(Font.FontFamily, 15F, FontStyle.Bold);
+            brand.Height = 32;
+            brand.ForeColor = Color.FromArgb(37, 99, 235);
+            pageTitle = AddLabel(this, "", 150, 18, 780);
+            pageTitle.Font = new Font(Font.FontFamily, 16F, FontStyle.Bold);
+            pageTitle.Height = 30;
+            pageDescription = AddHint(this, "", 150, 52, 830);
+            pageDescription.Height = 24;
+            Panel generalTab = AddSettingsPage("GeneralSettings", "GeneralDescription");
+            Panel displayTab = AddSettingsPage("DisplaySettings", "DisplayDescription");
+            Panel windowTab = AddSettingsPage("TaskbarSettings", "WindowDescription");
+            Panel itemsTab = AddSettingsPage("MonitorItems", "ItemsDescription");
 
-            TabControl tabs = new TabControl();
-            tabs.Left = 12;
-            tabs.Top = 12;
-            tabs.Width = 896;
-            tabs.Height = 560;
-            Controls.Add(tabs);
-
-            TabPage generalTab = new TabPage(Localization.Text(config, "GeneralSettings"));
-            TabPage windowTab = new TabPage(Localization.Text(config, "TaskbarSettings"));
-            TabPage itemsTab = new TabPage(Localization.Text(config, "MonitorItems"));
-            tabs.TabPages.Add(generalTab);
-            tabs.TabPages.Add(windowTab);
-            tabs.TabPages.Add(itemsTab);
-
-            GroupBox basicGroup = AddGroup(generalTab, Localization.Text(config, "BasicSettings"), 14, 14, 710, 150);
+            GroupBox basicGroup = AddGroup(generalTab, Localization.Text(config, "BasicSettings"), 14, 14, 710, 104);
             languageComboBox = AddLanguageComboBox(basicGroup, 180, 28, config.Language);
             AddInputLabel(basicGroup, Localization.Text(config, "Language"), 14, 150, languageComboBox);
-            refreshNumeric = AddNumeric(basicGroup, 180, 67, AppConfig.MinRefreshSeconds, AppConfig.MaxRefreshSeconds, config.RefreshSeconds);
-            AddUnitLabel(basicGroup, Localization.Text(config, "UnitSeconds"), refreshNumeric);
-            AddInputLabel(basicGroup, Localization.Text(config, "RefreshSeconds"), 14, 150, refreshNumeric);
-            timeoutNumeric = AddNumeric(basicGroup, 180, 106, 3, 120, config.RequestTimeoutSeconds);
-            AddUnitLabel(basicGroup, Localization.Text(config, "UnitSeconds"), timeoutNumeric);
-            AddInputLabel(basicGroup, Localization.Text(config, "TimeoutSeconds"), 14, 150, timeoutNumeric);
+            GroupBox timingGroup = AddGroup(generalTab, Localization.Text(config, "DefaultTiming"), 14, 132, 710, 144);
+            refreshNumeric = AddNumeric(timingGroup, 180, 36, AppConfig.MinRefreshSeconds, AppConfig.MaxRefreshSeconds, config.RefreshSeconds);
+            AddUnitLabel(timingGroup, Localization.Text(config, "UnitSeconds"), refreshNumeric);
+            AddInputLabel(timingGroup, Localization.Text(config, "RefreshSeconds"), 14, 150, refreshNumeric);
+            timeoutNumeric = AddNumeric(timingGroup, 500, 36, 3, 120, config.RequestTimeoutSeconds);
+            AddUnitLabel(timingGroup, Localization.Text(config, "UnitSeconds"), timeoutNumeric);
+            AddInputLabel(timingGroup, Localization.Text(config, "TimeoutSeconds"), 370, 120, timeoutNumeric);
+            AddHint(timingGroup, Localization.Text(config, "DefaultTimingHint"), 14, 88, 790);
             startWithWindowsCheckBox = new CheckBox();
-            startWithWindowsCheckBox.Left = 380;
-            startWithWindowsCheckBox.Top = 31;
+            startWithWindowsCheckBox.Left = 180;
+            startWithWindowsCheckBox.Top = 66;
             startWithWindowsCheckBox.Width = 260;
             startWithWindowsCheckBox.Text = Localization.Text(config, "StartWithWindows");
             startWithWindowsCheckBox.Checked = config.StartWithWindows;
             basicGroup.Controls.Add(startWithWindowsCheckBox);
 
-            displayGroup = AddGroup(generalTab, Localization.Text(config, "DisplaySettings"), 14, 178, 710, 258);
+            displayGroup = AddGroup(displayTab, Localization.Text(config, "DisplaySettings"), 14, 14, 710, 258);
             displayFormatComboBox = AddDisplayFormatComboBox(displayGroup, 180, 30, config.DisplayTemplate);
             displayFormatComboBox.SelectedIndexChanged += DisplayFormatComboBoxSelectedIndexChanged;
             AddInputLabel(displayGroup, Localization.Text(config, "DisplayFormat"), 14, 150, displayFormatComboBox);
@@ -164,25 +176,37 @@ namespace PinPulse
             SelectDisplayFormatForTemplate(config.DisplayTemplate);
             UpdateDisplayTemplateUi();
 
-            GroupBox widthGroup = AddGroup(windowTab, Localization.Text(config, "TaskbarWidth"), 14, 14, 710, 210);
-            taskbarAutoWidthRadioButton = AddRadioButton(widthGroup, Localization.Text(config, "TaskbarWidthAutoMode"), 14, 30, 160, config.TaskbarFixedWidth <= 0);
-            taskbarAutoWidthRadioButton.CheckedChanged += TaskbarWidthModeChanged;
-            taskbarMinWidthNumeric = AddNumeric(widthGroup, 180, 62, 80, 4000, config.TaskbarMinWidth);
-            taskbarMinWidthNumeric.ValueChanged += TaskbarMinWidthNumericValueChanged;
-            taskbarMinWidthUnitLabel = AddUnitLabel(widthGroup, Localization.Text(config, "UnitPixels"), taskbarMinWidthNumeric);
-            taskbarMinWidthLabel = AddInputLabel(widthGroup, Localization.Text(config, "TaskbarMinWidth"), 42, 120, taskbarMinWidthNumeric);
-            taskbarMaxWidthNumeric = AddNumeric(widthGroup, 180, 102, 80, 4000, Math.Max(config.TaskbarMaxWidth, config.TaskbarMinWidth));
-            taskbarMaxWidthUnitLabel = AddUnitLabel(widthGroup, Localization.Text(config, "UnitPixels"), taskbarMaxWidthNumeric);
-            taskbarMaxWidthLabel = AddInputLabel(widthGroup, Localization.Text(config, "TaskbarMaxWidth"), 42, 120, taskbarMaxWidthNumeric);
-            taskbarFixedWidthRadioButton = AddRadioButton(widthGroup, Localization.Text(config, "TaskbarWidthFixedMode"), 14, 144, 160, config.TaskbarFixedWidth > 0);
-            taskbarFixedWidthRadioButton.CheckedChanged += TaskbarWidthModeChanged;
-            taskbarFixedWidthNumeric = AddNumeric(widthGroup, 180, 142, 80, 4000, config.TaskbarFixedWidth > 0 ? config.TaskbarFixedWidth : config.TaskbarMinWidth);
-            taskbarFixedWidthUnitLabel = AddUnitLabel(widthGroup, Localization.Text(config, "UnitPixels"), taskbarFixedWidthNumeric);
-            taskbarFixedWidthLabel = AddInputLabel(widthGroup, Localization.Text(config, "TaskbarFixedWidth"), 42, 120, taskbarFixedWidthNumeric);
-            taskbarWidthHintLabel = AddHint(widthGroup, Localization.Text(config, "TaskbarWidthHint"), 180, 176, 480);
-            UpdateTaskbarWidthModeUi();
-
-            GroupBox appearanceGroup = AddGroup(windowTab, Localization.Text(config, "TaskbarAppearance"), 14, 244, 710, 116);
+            GroupBox widthGroup = AddGroup(windowTab, Localization.Text(config, "TaskbarWidth"), 14, 14, 710, 158);
+            windowSizeGroup = widthGroup;
+            windowLimitWidthCheckBox = new CheckBox();
+            windowLimitWidthCheckBox.SetBounds(14, 30, 150, 24);
+            windowLimitWidthCheckBox.Text = Localization.Text(config, "WindowLimitWidth");
+            windowLimitWidthCheckBox.Checked = config.TaskbarMaxWidth > 0;
+            widthGroup.Controls.Add(windowLimitWidthCheckBox);
+            windowMaxWidthNumeric = AddNumeric(widthGroup, 180, 30, 80, 4000, config.TaskbarMaxWidth > 0 ? config.TaskbarMaxWidth : 520);
+            AddUnitLabel(widthGroup, Localization.Text(config, "UnitPixels"), windowMaxWidthNumeric);
+            taskbarWidthHintLabel = AddHint(widthGroup, "", 370, 30, 440);
+            windowLimitWidthCheckBox.CheckedChanged += delegate { LayoutWindowSettings(); };
+            windowLimitHeightCheckBox = new CheckBox();
+            windowLimitHeightCheckBox.SetBounds(14, 72, 150, 24);
+            windowLimitHeightCheckBox.Text = Localization.Text(config, "WindowLimitHeight");
+            windowLimitHeightCheckBox.Checked = config.WindowMaxHeight > 0;
+            widthGroup.Controls.Add(windowLimitHeightCheckBox);
+            windowMaxHeightNumeric = AddNumeric(widthGroup, 180, 72, 28, 4000, config.WindowMaxHeight > 0 ? config.WindowMaxHeight : 120);
+            Label heightUnit = AddUnitLabel(widthGroup, Localization.Text(config, "UnitPixels"), windowMaxHeightNumeric);
+            windowLimitHeightCheckBox.CheckedChanged += delegate
+            {
+                LayoutWindowSettings();
+            };
+            heightHintLabel = AddHint(widthGroup, Localization.Text(config, "WindowHeightHint"), 370, 72, 440);
+            windowTextWrapCheckBox = new CheckBox();
+            windowTextWrapCheckBox.SetBounds(14, 114, 150, 24);
+            windowTextWrapCheckBox.Text = Localization.Text(config, "WindowTextWrap");
+            windowTextWrapCheckBox.Checked = config.WindowTextWrap;
+            widthGroup.Controls.Add(windowTextWrapCheckBox);
+            windowWrapHintLabel = AddHint(widthGroup, Localization.Text(config, "WindowWrapHint"), 180, 114, 620);
+            GroupBox appearanceGroup = AddGroup(windowTab, Localization.Text(config, "TaskbarAppearance"), 14, 288, 710, 146);
+            windowAppearanceGroup = appearanceGroup;
             taskbarFontFamilyComboBox = AddFontFamilyComboBox(appearanceGroup, 180, 30, config.TaskbarFontFamily);
             AddInputLabel(appearanceGroup, Localization.Text(config, "TaskbarFontFamily"), 14, 150, taskbarFontFamilyComboBox);
             taskbarFontSizeNumeric = AddNumeric(appearanceGroup, 180, 72, 6, 36, config.TaskbarFontSize);
@@ -195,15 +219,19 @@ namespace PinPulse
             taskbarFontBoldCheckBox.Text = Localization.Text(config, "TaskbarFontBold");
             taskbarFontBoldCheckBox.Checked = config.TaskbarFontBold;
             appearanceGroup.Controls.Add(taskbarFontBoldCheckBox);
-            windowTextWrapCheckBox = new CheckBox();
-            windowTextWrapCheckBox.Left = 500;
-            windowTextWrapCheckBox.Top = 74;
-            windowTextWrapCheckBox.Width = 170;
-            windowTextWrapCheckBox.Text = Localization.Text(config, "WindowTextWrap");
-            windowTextWrapCheckBox.Checked = config.WindowTextWrap;
-            appearanceGroup.Controls.Add(windowTextWrapCheckBox);
+            windowFontColorTextBox = AddTextBox(appearanceGroup, 180, 108, 110, AppConfig.NormalizeColorHex(config.WindowFontColor, "#000000"));
+            AddInputLabel(appearanceGroup, Localization.Text(config, "WindowFontColor"), 14, 150, windowFontColorTextBox);
+            windowFontColorPreviewPanel = new Panel();
+            windowFontColorPreviewPanel.SetBounds(300, 108, 28, 22);
+            windowFontColorPreviewPanel.BorderStyle = BorderStyle.FixedSingle;
+            appearanceGroup.Controls.Add(windowFontColorPreviewPanel);
+            AddButton(appearanceGroup, Localization.Text(config, "ChooseColor"), 338, 105, 72, ChooseFontColorButtonClick);
+            windowFontColorTextBox.TextChanged += delegate { UpdateFontColorPreview(); };
+            UpdateFontColorPreview();
 
-            GroupBox backgroundGroup = AddGroup(windowTab, Localization.Text(config, "WindowBackground"), 14, 380, 710, 96);
+
+            GroupBox backgroundGroup = AddGroup(windowTab, Localization.Text(config, "WindowBackground"), 14, 418, 710, 96);
+            windowBackgroundGroup = backgroundGroup;
             windowBackgroundColorTextBox = AddTextBox(backgroundGroup, 180, 30, 110, AppConfig.NormalizeColorHex(config.WindowBackgroundColor, "#FFFFFF"));
             windowBackgroundColorTextBox.TextChanged += WindowBackgroundColorTextBoxChanged;
             AddInputLabel(backgroundGroup, Localization.Text(config, "WindowBackgroundColor"), 14, 150, windowBackgroundColorTextBox);
@@ -222,6 +250,7 @@ namespace PinPulse
             windowBackgroundTransparentCheckBox.Text = Localization.Text(config, "WindowBackgroundTransparent");
             windowBackgroundTransparentCheckBox.Checked = config.WindowBackgroundTransparent;
             backgroundGroup.Controls.Add(windowBackgroundTransparentCheckBox);
+            windowBackgroundTransparentCheckBox.CheckedChanged += delegate { LayoutWindowSettings(); };
             UpdateBackgroundPreview();
 
             GroupBox currentItemsGroup = AddGroup(itemsTab, Localization.Text(config, "CurrentItems"), 14, 14, 250, 504);
@@ -244,10 +273,11 @@ namespace PinPulse
             itemEditorPanel.Top = 14;
             itemEditorPanel.Width = 580;
             itemEditorPanel.Height = 504;
-            itemEditorPanel.BorderStyle = BorderStyle.FixedSingle;
+            itemEditorPanel.AutoScroll = true;
             itemsTab.Controls.Add(itemEditorPanel);
+            emptyItemsLabel = AddHint(itemsTab, Localization.Text(config, "EmptyItems"), 310, 100, 480);
 
-            GroupBox itemBasicsGroup = AddGroup(itemEditorPanel, Localization.Text(config, "ItemBasics"), 14, 8, 552, 70);
+            GroupBox itemBasicsGroup = AddGroup(itemEditorPanel, Localization.Text(config, "ItemBasics"), 14, 8, 536, 70);
             itemEnabledCheckBox = new CheckBox();
             itemEnabledCheckBox.Left = 12;
             itemEnabledCheckBox.Top = 22;
@@ -263,7 +293,7 @@ namespace PinPulse
             itemIdTextBox.TextChanged += ItemPreviewSourceChanged;
             AddInputLabel(itemBasicsGroup, Localization.Text(config, "ItemId"), 390, 24, itemIdTextBox);
 
-            itemSourceGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemDataSource"), 14, 86, 552, 128);
+            itemSourceGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemDataSource"), 14, 86, 536, 128);
             itemPrimaryParamTextBox = AddTextBox(itemSourceGroupBox, 116, 28, 190, "");
             itemPrimaryParamTextBox.TextChanged += ItemPreviewSourceChanged;
             itemPrimaryParamLabel = AddInputLabel(itemSourceGroupBox, Localization.Text(config, "ItemSymbol"), 12, 90, itemPrimaryParamTextBox);
@@ -278,7 +308,7 @@ namespace PinPulse
             itemTemplateLabel = AddInputLabel(itemSourceGroupBox, Localization.Text(config, "ItemTemplate"), 12, 90, itemTemplateTextBox);
             itemTemplateHintLabel = AddHint(itemSourceGroupBox, Localization.Text(config, "ItemTemplateHint"), 116, 92, 412);
 
-            itemTimingGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemRefreshSettings"), 14, 222, 552, 72);
+            itemTimingGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemRefreshSettings"), 14, 222, 536, 72);
             itemUseGlobalTimingCheckBox = new CheckBox();
             itemUseGlobalTimingCheckBox.Left = 12;
             itemUseGlobalTimingCheckBox.Top = 22;
@@ -293,15 +323,21 @@ namespace PinPulse
             AddUnitLabel(itemTimingGroupBox, Localization.Text(config, "UnitSeconds"), itemTimeoutNumeric);
             AddInputLabel(itemTimingGroupBox, Localization.Text(config, "ItemTimeout"), 318, 50, itemTimeoutNumeric);
 
-            itemRequestGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemRequestSettings"), 14, 302, 552, 84);
+            itemRequestGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemRequestSettings"), 14, 302, 536, 84);
             itemMethodComboBox = AddMethodComboBox(itemRequestGroupBox, 116, 24);
+            itemMethodComboBox.SelectedIndexChanged += delegate { LayoutRequestSettings(); };
             AddInputLabel(itemRequestGroupBox, Localization.Text(config, "ItemMethod"), 12, 90, itemMethodComboBox);
             itemHeadersTextBox = AddMultilineTextBox(itemRequestGroupBox, 116, 54, 190, 24, "");
             AddMultilineInputLabel(itemRequestGroupBox, Localization.Text(config, "ItemHeaders"), 12, 90, itemHeadersTextBox);
             itemBodyTextBox = AddMultilineTextBox(itemRequestGroupBox, 376, 24, 152, 54, "");
             AddMultilineInputLabel(itemRequestGroupBox, Localization.Text(config, "ItemBody"), 318, 50, itemBodyTextBox);
+            advancedRequestCheckBox = new CheckBox();
+            advancedRequestCheckBox.SetBounds(26, 300, 500, 26);
+            advancedRequestCheckBox.Text = Localization.Text(config, "AdvancedRequest");
+            itemEditorPanel.Controls.Add(advancedRequestCheckBox);
+            advancedRequestCheckBox.CheckedChanged += delegate { LayoutItemEditor(true); };
 
-            itemPreviewGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemTestResult"), 14, 394, 552, 96);
+            itemPreviewGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemTestResult"), 14, 394, 536, 96);
             testItemButton = AddButton(itemPreviewGroupBox, Localization.Text(config, "TestItem"), 12, 24, 96, TestItemButtonClick);
             itemPreviewTextBox = AddMultilineTextBox(itemPreviewGroupBox, 116, 24, 412, 30, "");
             itemPreviewTextBox.ReadOnly = true;
@@ -311,11 +347,15 @@ namespace PinPulse
 
             Button saveButton = new Button();
             saveButton.Text = Localization.Text(config, "Save");
-            saveButton.Left = 736;
-            saveButton.Top = 596;
-            saveButton.Width = 80;
+            saveButton.SetBounds(894, 638, 100, 36);
+            StyleButton(saveButton, true);
             saveButton.Click += SaveButtonClick;
             Controls.Add(saveButton);
+            Button cancelButton = AddButton(this, Localization.Text(config, "Cancel"), 782, 638, 100, delegate { Close(); });
+            cancelButton.Height = 36;
+            cancelButton.DialogResult = DialogResult.Cancel;
+            CancelButton = cancelButton;
+            AddHint(this, Localization.Text(config, "SaveHint"), 150, 646, 600).Height = 24;
 
             AcceptButton = saveButton;
 
@@ -330,6 +370,11 @@ namespace PinPulse
             GC.KeepAlive(insertCountButton);
 
             ApplyDpiLayoutScale();
+            layoutReady = true;
+            LayoutWindowSettings();
+            UpdateTimingControls();
+            LayoutRequestSettings();
+            SelectSettingsPage(0);
         }
 
         private void SaveButtonClick(object sender, EventArgs e)
@@ -361,6 +406,20 @@ namespace PinPulse
                 return;
             }
 
+            Color selectedColor;
+            TextBox invalidColorInput = !TryParseColorHex(windowFontColorTextBox.Text, out selectedColor)
+                ? windowFontColorTextBox
+                : (!windowBackgroundTransparentCheckBox.Checked && !TryParseColorHex(windowBackgroundColorTextBox.Text, out selectedColor)
+                    ? windowBackgroundColorTextBox : null);
+            if (invalidColorInput != null)
+            {
+                SelectSettingsPage(2);
+                MessageBox.Show(this, Localization.Text(Config, "ValidationColorInvalid"), "PinPulse", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                invalidColorInput.Focus();
+                DialogResult = DialogResult.None;
+                return;
+            }
+
             try
             {
                 StartupManager.SetEnabled(startWithWindowsCheckBox.Checked);
@@ -378,12 +437,12 @@ namespace PinPulse
             Config.DisplayTemplate = displayTemplate;
             Config.ItemSeparator = itemSeparatorTextBox.Text;
             Config.StartWithWindows = startWithWindowsCheckBox.Checked;
-            Config.TaskbarFixedWidth = taskbarFixedWidthRadioButton.Checked ? Convert.ToInt32(taskbarFixedWidthNumeric.Value) : 0;
-            Config.TaskbarMinWidth = Convert.ToInt32(taskbarMinWidthNumeric.Value);
-            Config.TaskbarMaxWidth = Math.Max(Convert.ToInt32(taskbarMaxWidthNumeric.Value), Config.TaskbarMinWidth);
+            Config.TaskbarMaxWidth = windowLimitWidthCheckBox.Checked ? Convert.ToInt32(windowMaxWidthNumeric.Value) : 0;
+            Config.WindowMaxHeight = windowLimitHeightCheckBox.Checked ? Convert.ToInt32(windowMaxHeightNumeric.Value) : 0;
             Config.TaskbarFontFamily = GetSelectedFontFamily();
             Config.TaskbarFontSize = Convert.ToInt32(taskbarFontSizeNumeric.Value);
             Config.TaskbarFontBold = taskbarFontBoldCheckBox.Checked;
+            Config.WindowFontColor = AppConfig.NormalizeColorHex(windowFontColorTextBox.Text, "#000000");
             Config.WindowTextWrap = windowTextWrapCheckBox.Checked;
             Config.WindowBackgroundColor = GetSelectedBackgroundColor();
             Config.WindowBackgroundTransparent = windowBackgroundTransparentCheckBox.Checked;
@@ -410,39 +469,109 @@ namespace PinPulse
             }
         }
 
+        private void ChooseFontColorButtonClick(object sender, EventArgs e)
+        {
+            using (ColorDialog dialog = new ColorDialog())
+            {
+                Color color;
+                dialog.Color = TryParseColorHex(windowFontColorTextBox.Text, out color) ? color : Color.Black;
+                dialog.FullOpen = true;
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    windowFontColorTextBox.Text = ColorToHex(dialog.Color);
+            }
+        }
+
+        private void UpdateFontColorPreview()
+        {
+            Color color;
+            windowFontColorPreviewPanel.BackColor = TryParseColorHex(windowFontColorTextBox.Text, out color) ? color : SystemColors.Control;
+        }
+
         private void WindowBackgroundColorTextBoxChanged(object sender, EventArgs e)
         {
             UpdateBackgroundPreview();
         }
 
-        private void TaskbarWidthModeChanged(object sender, EventArgs e)
+        private Panel AddSettingsPage(string titleKey, string descriptionKey)
         {
-            UpdateTaskbarWidthModeUi();
+            Panel page = new Panel();
+            page.SetBounds(136, 84, 872, 536);
+            page.AutoScroll = true;
+            page.Text = Localization.Text(Config, titleKey);
+            page.Tag = Localization.Text(Config, descriptionKey);
+            Controls.Add(page);
+            int index = settingsPages.Count;
+            settingsPages.Add(page);
+            Button button = AddButton(this, page.Text, 12, 92 + index * 50, 112, delegate { SelectSettingsPage(index); });
+            button.Height = 40;
+            button.TextAlign = ContentAlignment.MiddleLeft;
+            button.Padding = new Padding(12, 0, 0, 0);
+            navigationButtons.Add(button);
+            return page;
         }
 
-        private void TaskbarMinWidthNumericValueChanged(object sender, EventArgs e)
+        private void SelectSettingsPage(int index)
         {
-            if (taskbarMaxWidthNumeric.Value < taskbarMinWidthNumeric.Value)
+            for (int i = 0; i < settingsPages.Count; i++)
             {
-                taskbarMaxWidthNumeric.Value = taskbarMinWidthNumeric.Value;
+                bool active = i == index;
+                settingsPages[i].Visible = active;
+                navigationButtons[i].BackColor = active ? Color.FromArgb(225, 234, 253) : BackColor;
+                navigationButtons[i].ForeColor = active ? Color.FromArgb(37, 99, 235) : Color.FromArgb(89, 102, 123);
+                navigationButtons[i].FlatAppearance.BorderSize = 0;
+            }
+            pageTitle.Text = settingsPages[index].Text;
+            pageDescription.Text = Convert.ToString(settingsPages[index].Tag);
+        }
+
+        private void SetInputVisible(Control input, bool visible)
+        {
+            if (input == null) return;
+            input.Visible = visible;
+            foreach (InputLabelBinding binding in inputLabelBindings)
+            {
+                if (binding.Input == input) binding.Label.Visible = visible;
             }
         }
 
-        private void UpdateTaskbarWidthModeUi()
+        private void PlaceInputRow(Control input, int top)
         {
-            bool autoWidth = taskbarAutoWidthRadioButton.Checked;
-            taskbarMinWidthLabel.Enabled = autoWidth;
-            taskbarMinWidthNumeric.Enabled = autoWidth;
-            taskbarMinWidthUnitLabel.Enabled = autoWidth;
-            taskbarMaxWidthLabel.Enabled = autoWidth;
-            taskbarMaxWidthNumeric.Enabled = autoWidth;
-            taskbarMaxWidthUnitLabel.Enabled = autoWidth;
+            input.Top = ScaleValue(top, layoutScale);
+            foreach (InputLabelBinding binding in inputLabelBindings)
+            {
+                if (binding.Input == input) AlignLabelWithInput(binding.Label, input, binding.AlignWithFirstLine);
+            }
+        }
 
-            bool fixedWidth = taskbarFixedWidthRadioButton.Checked;
-            taskbarFixedWidthLabel.Enabled = fixedWidth;
-            taskbarFixedWidthNumeric.Enabled = fixedWidth;
-            taskbarFixedWidthUnitLabel.Enabled = fixedWidth;
-            taskbarWidthHintLabel.Text = Localization.Text(Config, autoWidth ? "TaskbarAutoWidthHint" : "TaskbarFixedWidthHint");
+        private void LayoutWindowSettings()
+        {
+            if (!layoutReady) return;
+            windowSizeGroup.SuspendLayout();
+            windowLimitWidthCheckBox.Top = ScaleValue(30, layoutScale);
+            PlaceInputRow(windowMaxWidthNumeric, 30);
+            windowMaxWidthNumeric.Enabled = windowLimitWidthCheckBox.Checked;
+            taskbarWidthHintLabel.Top = ScaleValue(30, layoutScale);
+            taskbarWidthHintLabel.Text = Localization.Text(Config, windowLimitWidthCheckBox.Checked ? "WidthLimitedHint" : "WidthAutoHint");
+            windowLimitHeightCheckBox.Top = ScaleValue(72, layoutScale);
+            PlaceInputRow(windowMaxHeightNumeric, 72);
+            windowMaxHeightNumeric.Enabled = windowLimitHeightCheckBox.Checked;
+            heightHintLabel.Top = ScaleValue(72, layoutScale);
+            heightHintLabel.Text = Localization.Text(Config, windowLimitHeightCheckBox.Checked ? "HeightClippedHint" : "HeightAutoHint");
+            windowTextWrapCheckBox.Top = ScaleValue(114, layoutScale);
+            windowWrapHintLabel.Top = ScaleValue(114, layoutScale);
+            windowSizeGroup.Height = ScaleValue(158, layoutScale);
+            windowAppearanceGroup.Top = windowSizeGroup.Bottom + ScaleValue(14, layoutScale);
+            windowBackgroundGroup.Top = windowAppearanceGroup.Bottom + ScaleValue(14, layoutScale);
+            bool opaque = !windowBackgroundTransparentCheckBox.Checked;
+            foreach (Control control in windowBackgroundGroup.Controls)
+                if (control != windowBackgroundTransparentCheckBox) control.Enabled = opaque;
+            windowBackgroundTransparentCheckBox.Top = ScaleValue(30, layoutScale);
+            PlaceInputRow(windowBackgroundColorTextBox, 72);
+            windowBackgroundPreviewPanel.Top = ScaleValue(72, layoutScale);
+            foreach (Control control in windowBackgroundGroup.Controls)
+                if (control is Button) control.Top = ScaleValue(69, layoutScale);
+            windowBackgroundGroup.Height = ScaleValue(112, layoutScale);
+            windowSizeGroup.ResumeLayout(false);
         }
 
         private void DisplayFormatComboBoxSelectedIndexChanged(object sender, EventArgs e)
@@ -732,6 +861,7 @@ namespace PinPulse
 
             loadingItem = true;
             ApiItemConfig item = editingItems[currentItemIndex];
+            itemEditorPanel.AutoScrollPosition = Point.Empty;
             AppConfig.ApplyItemTypeDefaults(item);
             itemEnabledCheckBox.Checked = item.Enabled;
             itemNameTextBox.Text = item.Name;
@@ -744,11 +874,20 @@ namespace PinPulse
             itemTimeoutNumeric.Value = Clamp(item.TimeoutSeconds > 0 ? item.TimeoutSeconds : Config.RequestTimeoutSeconds, 3, 120);
             itemHeadersTextBox.Text = HeadersToText(item.Headers);
             itemBodyTextBox.Text = item.Body;
+            bool customHeaders = false;
+            if (item.Headers != null)
+            {
+                foreach (KeyValuePair<string, string> header in item.Headers)
+                    if (!String.Equals(header.Key, "Accept", StringComparison.OrdinalIgnoreCase) || header.Value != "application/json") customHeaders = true;
+            }
+            advancedRequestCheckBox.Checked = !String.Equals(item.Method, "GET", StringComparison.OrdinalIgnoreCase) ||
+                !String.IsNullOrEmpty(item.Body) || customHeaders;
             itemPreviewTextBox.Text = "";
             SelectMethod(item.Method);
             SetEditorEnabled(true);
             UpdateTimingControls();
             UpdateItemTypeUi();
+            LayoutRequestSettings();
             loadingItem = false;
         }
 
@@ -763,23 +902,47 @@ namespace PinPulse
             itemTemplateLabel.Visible = true;
             itemTemplateTextBox.Visible = true;
             itemTemplateHintLabel.Visible = true;
-            itemRequestGroupBox.Visible = true;
+            itemRequestGroupBox.Visible = advancedRequestCheckBox.Checked;
 
             LayoutItemEditor(true);
         }
 
         private void LayoutItemEditor(bool custom)
         {
+            if (!layoutReady) return;
             float scale = Math.Max(1F, itemEditorPanel.Width / 580F);
+            Point scroll = itemEditorPanel.AutoScrollPosition;
+            itemEditorPanel.AutoScrollPosition = Point.Empty;
             itemSourceGroupBox.Height = ScaleValue(custom ? 128 : 70, scale);
-
             itemTimingGroupBox.Top = itemSourceGroupBox.Bottom + ScaleValue(8, scale);
-            itemRequestGroupBox.Top = itemTimingGroupBox.Bottom + ScaleValue(8, scale);
-            itemPreviewGroupBox.Top = custom ? itemRequestGroupBox.Bottom + ScaleValue(8, scale) : itemTimingGroupBox.Bottom + ScaleValue(8, scale);
+            advancedRequestCheckBox.Top = itemTimingGroupBox.Bottom + ScaleValue(10, scale);
+            itemRequestGroupBox.Visible = advancedRequestCheckBox.Checked;
+            itemRequestGroupBox.Top = advancedRequestCheckBox.Bottom + ScaleValue(6, scale);
+            itemPreviewGroupBox.Top = (advancedRequestCheckBox.Checked ? itemRequestGroupBox.Bottom : advancedRequestCheckBox.Bottom) + ScaleValue(10, scale);
+            itemPreviewGroupBox.Height = ScaleValue(104, scale);
+            itemPreviewTextBox.Height = ScaleValue(64, scale);
+            itemEditorPanel.AutoScrollMinSize = new Size(0, itemPreviewGroupBox.Bottom + ScaleValue(12, scale));
+            itemEditorPanel.AutoScrollPosition = new Point(-scroll.X, -scroll.Y);
+        }
 
-            int previewHeight = itemEditorPanel.Height - itemPreviewGroupBox.Top - ScaleValue(12, scale);
-            itemPreviewGroupBox.Height = Math.Max(ScaleValue(66, scale), previewHeight);
-            itemPreviewTextBox.Height = Math.Max(ScaleValue(30, scale), itemPreviewGroupBox.Height - ScaleValue(36, scale));
+        private void LayoutRequestSettings()
+        {
+            if (!layoutReady) return;
+            bool body = !String.Equals(itemMethodComboBox.Text, "GET", StringComparison.OrdinalIgnoreCase);
+            SetInputVisible(itemBodyTextBox, body);
+            itemHeadersTextBox.SetBounds(ScaleValue(116, layoutScale), ScaleValue(60, layoutScale), ScaleValue(412, layoutScale), ScaleValue(48, layoutScale));
+            itemBodyTextBox.SetBounds(ScaleValue(116, layoutScale), ScaleValue(124, layoutScale), ScaleValue(412, layoutScale), ScaleValue(56, layoutScale));
+            foreach (InputLabelBinding binding in inputLabelBindings)
+            {
+                if (binding.Input == itemBodyTextBox || binding.Input == itemHeadersTextBox)
+                {
+                    binding.Label.Left = ScaleValue(12, layoutScale);
+                    binding.Label.Width = ScaleValue(90, layoutScale);
+                    AlignLabelWithInput(binding.Label, binding.Input, true);
+                }
+            }
+            itemRequestGroupBox.Height = ScaleValue(body ? 194 : 124, layoutScale);
+            LayoutItemEditor(true);
         }
 
         private void ReloadItemList(int selectedIndex)
@@ -830,6 +993,8 @@ namespace PinPulse
 
         private void SetEditorEnabled(bool enabled)
         {
+            itemEditorPanel.Visible = enabled;
+            if (emptyItemsLabel != null) emptyItemsLabel.Visible = !enabled;
             foreach (Control control in itemEditorPanel.Controls)
             {
                 control.Enabled = enabled;
@@ -851,12 +1016,19 @@ namespace PinPulse
                 !itemUseGlobalTimingCheckBox.Checked;
             if (itemIntervalNumeric != null)
             {
-                itemIntervalNumeric.Enabled = enabled;
+                SetInputVisible(itemIntervalNumeric, enabled);
             }
 
             if (itemTimeoutNumeric != null)
             {
-                itemTimeoutNumeric.Enabled = enabled;
+                SetInputVisible(itemTimeoutNumeric, enabled);
+            }
+            if (layoutReady)
+            {
+                PlaceInputRow(itemIntervalNumeric, 60);
+                PlaceInputRow(itemTimeoutNumeric, 60);
+                itemTimingGroupBox.Height = ScaleValue(enabled ? 104 : 60, layoutScale);
+                LayoutItemEditor(true);
             }
         }
 
@@ -933,7 +1105,7 @@ namespace PinPulse
 
         private Label AddUnitLabel(Control parent, string text, Control input)
         {
-            Label label = AddInputLabel(parent, text, input.Right + 8, 58, input);
+            Label label = AddInputLabel(parent, text, input.Right + 8, 30, input);
             label.ForeColor = SystemColors.GrayText;
             return label;
         }
@@ -983,11 +1155,11 @@ namespace PinPulse
 
         private GroupBox AddGroup(Control parent, string text, int left, int top, int width, int height)
         {
-            GroupBox group = new GroupBox();
+            GroupBox group = new SettingsCard();
             group.Text = text;
             group.Left = left;
             group.Top = top;
-            group.Width = width;
+            group.Width = width == 710 ? 840 : width;
             group.Height = height;
             parent.Controls.Add(group);
             return group;
@@ -996,6 +1168,7 @@ namespace PinPulse
         private Button AddButton(Control parent, string text, int left, int top, int width, EventHandler handler)
         {
             Button button = new Button();
+            StyleButton(button, false);
             button.Text = text;
             button.Left = left;
             button.Top = top;
@@ -1006,17 +1179,15 @@ namespace PinPulse
             return button;
         }
 
-        private RadioButton AddRadioButton(Control parent, string text, int left, int top, int width, bool isChecked)
+        private static void StyleButton(Button button, bool primary)
         {
-            RadioButton radioButton = new RadioButton();
-            radioButton.Text = text;
-            radioButton.Left = left;
-            radioButton.Top = top;
-            radioButton.Width = width;
-            radioButton.Height = 24;
-            radioButton.Checked = isChecked;
-            parent.Controls.Add(radioButton);
-            return radioButton;
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = primary ? 0 : 1;
+            button.FlatAppearance.BorderColor = Color.FromArgb(219, 225, 235);
+            button.BackColor = primary ? Color.FromArgb(37, 99, 235) : Color.White;
+            button.ForeColor = primary ? Color.White : Color.FromArgb(51, 65, 85);
+            button.Cursor = Cursors.Hand;
+            button.UseVisualStyleBackColor = false;
         }
 
         private TextBox AddTextBox(Control parent, int left, int top, int width, string text)
@@ -1354,7 +1525,7 @@ namespace PinPulse
 
                 displayTemplateHintLabel.Left = displayInputLeft;
                 displayTemplateHintLabel.Top = top;
-                displayTemplateHintLabel.Width = 560;
+                displayTemplateHintLabel.Width = ScaleValue(620, layoutScale);
                 displayTemplateHintLabel.Height = hintHeight;
                 top = displayTemplateHintLabel.Bottom + displayBlockGap;
             }
@@ -1365,13 +1536,13 @@ namespace PinPulse
 
             itemSeparatorHintLabel.Left = displayInputLeft;
             itemSeparatorHintLabel.Top = top;
-            itemSeparatorHintLabel.Width = 560;
+            itemSeparatorHintLabel.Width = ScaleValue(620, layoutScale);
             itemSeparatorHintLabel.Height = hintHeight;
             top = itemSeparatorHintLabel.Bottom + displayBlockGap;
 
             displayPreviewLabel.Left = displayInputLeft;
             displayPreviewLabel.Top = top;
-            displayPreviewLabel.Width = 560;
+            displayPreviewLabel.Width = ScaleValue(620, layoutScale);
             displayPreviewLabel.Height = Math.Max(labelLineHeight, DisplayPreviewTextHeight());
             top = displayPreviewLabel.Bottom + displayBottomPadding;
 
@@ -1394,7 +1565,7 @@ namespace PinPulse
 
         private void CaptureDisplayLayoutBaselines()
         {
-            float scale = Math.Max(1F, displayFormatComboBox.Height / 21F);
+            float scale = layoutScale;
             displayGroupTopPadding = ScaleValue(30, scale);
             displayLabelLeft = ScaleValue(14, scale);
             displayInputLeft = ScaleValue(180, scale);
@@ -1642,6 +1813,7 @@ namespace PinPulse
         private void ApplyDpiLayoutScale()
         {
             float scale = GetDpiScale();
+            layoutScale = scale;
             if (scale <= 1.05F)
             {
                 return;
@@ -1651,7 +1823,7 @@ namespace PinPulse
             try
             {
                 Scale(new SizeF(scale, scale));
-                ClientSize = new Size(ScaleValue(920, scale), ScaleValue(650, scale));
+                ClientSize = new Size(ScaleValue(1020, scale), ScaleValue(690, scale));
                 MinimumSize = Size;
                 CaptureDisplayLayoutBaselines();
                 UpdateDisplayTemplateUi();
@@ -1715,6 +1887,39 @@ namespace PinPulse
         private static string ColorToHex(Color color)
         {
             return "#" + color.R.ToString("X2") + color.G.ToString("X2") + color.B.ToString("X2");
+        }
+
+        private sealed class SettingsCard : GroupBox
+        {
+            public SettingsCard()
+            {
+                BackColor = Color.White;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                e.Graphics.Clear(Parent == null ? Color.FromArgb(245, 247, 251) : Parent.BackColor);
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                float scale = e.Graphics.DpiX / 96F;
+                float radius = 8F * scale;
+                RectangleF rect = new RectangleF(1, 1, Width - 3, Height - 3);
+                using (GraphicsPath path = new GraphicsPath())
+                {
+                    path.AddArc(rect.Left, rect.Top, radius, radius, 180, 90);
+                    path.AddArc(rect.Right - radius, rect.Top, radius, radius, 270, 90);
+                    path.AddArc(rect.Right - radius, rect.Bottom - radius, radius, radius, 0, 90);
+                    path.AddArc(rect.Left, rect.Bottom - radius, radius, radius, 90, 90);
+                    path.CloseFigure();
+                    using (Brush fill = new SolidBrush(Color.White)) e.Graphics.FillPath(fill, path);
+                    using (Pen border = new Pen(Color.FromArgb(227, 232, 240))) e.Graphics.DrawPath(border, path);
+                }
+                using (Font titleFont = new Font(Font, FontStyle.Bold))
+                {
+                    TextRenderer.DrawText(e.Graphics, Text, titleFont,
+                        new Point((int)(14 * scale), (int)(7 * scale)), Color.FromArgb(65, 82, 108), TextFormatFlags.NoPadding);
+                }
+            }
         }
 
         private sealed class CodeOption
