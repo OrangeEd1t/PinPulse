@@ -32,7 +32,6 @@ namespace PinPulse
         private readonly NumericUpDown windowMaxWidthNumeric;
         private readonly NumericUpDown windowMaxHeightNumeric;
         private readonly CheckBox windowLimitHeightCheckBox;
-        private readonly Label taskbarWidthHintLabel;
         private readonly ComboBox taskbarFontFamilyComboBox;
         private readonly NumericUpDown taskbarFontSizeNumeric;
         private readonly CheckBox taskbarFontBoldCheckBox;
@@ -65,6 +64,7 @@ namespace PinPulse
         private readonly TextBox itemBodyTextBox;
         private readonly Button testItemButton;
         private readonly TextBox itemPreviewTextBox;
+        private readonly PictureBox itemPreviewPictureBox;
         private readonly Panel itemEditorPanel;
         private readonly GroupBox itemSourceGroupBox;
         private readonly GroupBox itemTimingGroupBox;
@@ -78,8 +78,6 @@ namespace PinPulse
         private GroupBox windowSizeGroup;
         private GroupBox windowAppearanceGroup;
         private GroupBox windowBackgroundGroup;
-        private Label heightHintLabel;
-        private Label windowWrapHintLabel;
         private CheckBox advancedRequestCheckBox;
         private Label emptyItemsLabel;
         private bool layoutReady;
@@ -185,7 +183,6 @@ namespace PinPulse
             widthGroup.Controls.Add(windowLimitWidthCheckBox);
             windowMaxWidthNumeric = AddNumeric(widthGroup, 180, 30, 80, 4000, config.TaskbarMaxWidth > 0 ? config.TaskbarMaxWidth : 520);
             AddUnitLabel(widthGroup, Localization.Text(config, "UnitPixels"), windowMaxWidthNumeric);
-            taskbarWidthHintLabel = AddHint(widthGroup, "", 370, 30, 440);
             windowLimitWidthCheckBox.CheckedChanged += delegate { LayoutWindowSettings(); };
             windowLimitHeightCheckBox = new CheckBox();
             windowLimitHeightCheckBox.SetBounds(14, 72, 150, 24);
@@ -198,13 +195,11 @@ namespace PinPulse
             {
                 LayoutWindowSettings();
             };
-            heightHintLabel = AddHint(widthGroup, Localization.Text(config, "WindowHeightHint"), 370, 72, 440);
             windowTextWrapCheckBox = new CheckBox();
             windowTextWrapCheckBox.SetBounds(14, 114, 150, 24);
             windowTextWrapCheckBox.Text = Localization.Text(config, "WindowTextWrap");
             windowTextWrapCheckBox.Checked = config.WindowTextWrap;
             widthGroup.Controls.Add(windowTextWrapCheckBox);
-            windowWrapHintLabel = AddHint(widthGroup, Localization.Text(config, "WindowWrapHint"), 180, 114, 620);
             GroupBox appearanceGroup = AddGroup(windowTab, Localization.Text(config, "TaskbarAppearance"), 14, 288, 710, 146);
             windowAppearanceGroup = appearanceGroup;
             taskbarFontFamilyComboBox = AddFontFamilyComboBox(appearanceGroup, 180, 30, config.TaskbarFontFamily);
@@ -337,10 +332,15 @@ namespace PinPulse
             itemEditorPanel.Controls.Add(advancedRequestCheckBox);
             advancedRequestCheckBox.CheckedChanged += delegate { LayoutItemEditor(true); };
 
-            itemPreviewGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemTestResult"), 14, 394, 536, 96);
+            itemPreviewGroupBox = AddGroup(itemEditorPanel, Localization.Text(config, "ItemTestResult"), 14, 394, 536, 164);
             testItemButton = AddButton(itemPreviewGroupBox, Localization.Text(config, "TestItem"), 12, 24, 96, TestItemButtonClick);
-            itemPreviewTextBox = AddMultilineTextBox(itemPreviewGroupBox, 116, 24, 412, 30, "");
+            itemPreviewTextBox = AddMultilineTextBox(itemPreviewGroupBox, 12, 60, 516, 92, "");
             itemPreviewTextBox.ReadOnly = true;
+            itemPreviewPictureBox = new PictureBox();
+            itemPreviewPictureBox.SizeMode = PictureBoxSizeMode.Zoom;
+            itemPreviewPictureBox.Visible = false;
+            itemPreviewGroupBox.Controls.Add(itemPreviewPictureBox);
+            FormClosed += delegate { ClearImagePreview(); };
 
             ReloadItemList(editingItems.Count > 0 ? 0 : -1);
             SetEditorEnabled(editingItems.Count > 0);
@@ -550,15 +550,10 @@ namespace PinPulse
             windowLimitWidthCheckBox.Top = ScaleValue(30, layoutScale);
             PlaceInputRow(windowMaxWidthNumeric, 30);
             windowMaxWidthNumeric.Enabled = windowLimitWidthCheckBox.Checked;
-            taskbarWidthHintLabel.Top = ScaleValue(30, layoutScale);
-            taskbarWidthHintLabel.Text = Localization.Text(Config, windowLimitWidthCheckBox.Checked ? "WidthLimitedHint" : "WidthAutoHint");
             windowLimitHeightCheckBox.Top = ScaleValue(72, layoutScale);
             PlaceInputRow(windowMaxHeightNumeric, 72);
             windowMaxHeightNumeric.Enabled = windowLimitHeightCheckBox.Checked;
-            heightHintLabel.Top = ScaleValue(72, layoutScale);
-            heightHintLabel.Text = Localization.Text(Config, windowLimitHeightCheckBox.Checked ? "HeightClippedHint" : "HeightAutoHint");
             windowTextWrapCheckBox.Top = ScaleValue(114, layoutScale);
-            windowWrapHintLabel.Top = ScaleValue(114, layoutScale);
             windowSizeGroup.Height = ScaleValue(158, layoutScale);
             windowAppearanceGroup.Top = windowSizeGroup.Bottom + ScaleValue(14, layoutScale);
             windowBackgroundGroup.Top = windowAppearanceGroup.Bottom + ScaleValue(14, layoutScale);
@@ -671,20 +666,17 @@ namespace PinPulse
             }
 
             ApiItemConfig item = CloneItem(editingItems[currentItemIndex]);
+            ClearImagePreview();
             itemPreviewTextBox.Text = Localization.Text(Config, "TestingItem");
+            int testTimeout = Convert.ToInt32(timeoutNumeric.Value);
             testItemButton.Enabled = false;
 
-            Task<string> task = Task.Factory.StartNew<string>(delegate
+            Task<MonitorContent> task = Task.Factory.StartNew<MonitorContent>(delegate
             {
-                string response;
-                string rendered = MonitorService.RenderItem(item, Convert.ToInt32(timeoutNumeric.Value), out response);
-                return Localization.Text(Config, "PreviewRendered") + Environment.NewLine +
-                    rendered + Environment.NewLine + Environment.NewLine +
-                    Localization.Text(Config, "PreviewResponse") + Environment.NewLine +
-                    Shorten(response, 3000);
+                return MonitorService.RenderItem(item, testTimeout);
             });
 
-            task.ContinueWith(delegate(Task<string> completed)
+            task.ContinueWith(delegate(Task<MonitorContent> completed)
             {
                 if (IsDisposed || !IsHandleCreated)
                 {
@@ -703,7 +695,16 @@ namespace PinPulse
                         }
                         else
                         {
-                            itemPreviewTextBox.Text = completed.Result;
+                            MonitorContent content = completed.Result;
+                            itemPreviewTextBox.Text = Localization.Text(Config, "PreviewRendered") + Environment.NewLine +
+                                content.Text + Environment.NewLine + Environment.NewLine +
+                                Localization.Text(Config, "PreviewResponse") + Environment.NewLine + Shorten(content.RawResponse, 3000);
+                            if (content.Images.Count > 0)
+                            {
+                                itemPreviewPictureBox.Image = CreateImagePreview(content);
+                                itemPreviewPictureBox.Visible = true;
+                            }
+                            LayoutImagePreview();
                         }
                     }));
                 }
@@ -712,6 +713,45 @@ namespace PinPulse
                     Program.LogException(ex, "Item test callback could not reach settings UI");
                 }
             });
+        }
+
+        private void ClearImagePreview()
+        {
+            Image previous = itemPreviewPictureBox.Image;
+            itemPreviewPictureBox.Image = null;
+            itemPreviewPictureBox.Visible = false;
+            if (previous != null) previous.Dispose();
+            LayoutImagePreview();
+        }
+
+        private void LayoutImagePreview()
+        {
+            if (itemPreviewPictureBox == null) return;
+            int available = Math.Max(1, itemPreviewGroupBox.ClientSize.Width - itemPreviewTextBox.Left * 2);
+            itemPreviewTextBox.Width = itemPreviewPictureBox.Visible ? available / 2 : available;
+            itemPreviewPictureBox.Bounds = new Rectangle(itemPreviewTextBox.Right + 4, itemPreviewTextBox.Top,
+                Math.Max(1, available - itemPreviewTextBox.Width - 4), itemPreviewTextBox.Height);
+        }
+
+        private static Bitmap CreateImagePreview(MonitorContent content)
+        {
+            Bitmap preview = new Bitmap(512, 512);
+            using (Graphics graphics = Graphics.FromImage(preview))
+            {
+                graphics.Clear(Color.White);
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                int cellHeight = Math.Max(1, 512 / content.Images.Count);
+                for (int i = 0; i < content.Images.Count; i++)
+                {
+                    using (Bitmap image = MonitorContent.DecodeImage(content.Images[i]))
+                    {
+                        float scale = Math.Min(512F / image.Width, (float)cellHeight / image.Height);
+                        float width = image.Width * scale, height = image.Height * scale;
+                        graphics.DrawImage(image, (512 - width) / 2, i * cellHeight + (cellHeight - height) / 2, width, height);
+                    }
+                }
+            }
+            return preview;
         }
 
         private void DuplicateButtonClick(object sender, EventArgs e)
@@ -882,6 +922,7 @@ namespace PinPulse
             }
             advancedRequestCheckBox.Checked = !String.Equals(item.Method, "GET", StringComparison.OrdinalIgnoreCase) ||
                 !String.IsNullOrEmpty(item.Body) || customHeaders;
+            ClearImagePreview();
             itemPreviewTextBox.Text = "";
             SelectMethod(item.Method);
             SetEditorEnabled(true);
@@ -919,9 +960,17 @@ namespace PinPulse
             itemRequestGroupBox.Visible = advancedRequestCheckBox.Checked;
             itemRequestGroupBox.Top = advancedRequestCheckBox.Bottom + ScaleValue(6, scale);
             itemPreviewGroupBox.Top = (advancedRequestCheckBox.Checked ? itemRequestGroupBox.Bottom : advancedRequestCheckBox.Bottom) + ScaleValue(10, scale);
-            itemPreviewGroupBox.Height = ScaleValue(104, scale);
-            itemPreviewTextBox.Height = ScaleValue(64, scale);
-            itemEditorPanel.AutoScrollMinSize = new Size(0, itemPreviewGroupBox.Bottom + ScaleValue(12, scale));
+            int bottomPadding = ScaleValue(12, scale);
+            int previewHeight = ScaleValue(164, scale);
+            if (!advancedRequestCheckBox.Checked)
+            {
+                int availableHeight = itemEditorPanel.ClientSize.Height - itemPreviewGroupBox.Top - bottomPadding;
+                previewHeight = Math.Min(previewHeight, Math.Max(ScaleValue(96, scale), availableHeight));
+            }
+            itemPreviewGroupBox.Height = previewHeight;
+            itemPreviewTextBox.Height = Math.Max(ScaleValue(30, scale), previewHeight - ScaleValue(72, scale));
+            LayoutImagePreview();
+            itemEditorPanel.AutoScrollMinSize = new Size(0, itemPreviewGroupBox.Bottom + bottomPadding);
             itemEditorPanel.AutoScrollPosition = new Point(-scroll.X, -scroll.Y);
         }
 

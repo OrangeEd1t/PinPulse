@@ -16,7 +16,7 @@ namespace PinPulse
                 return json;
             }
 
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = 10 * 1024 * 1024 };
             object root = serializer.DeserializeObject(json);
             StringBuilder builder = new StringBuilder();
             for (int i = 0; i < template.Length;)

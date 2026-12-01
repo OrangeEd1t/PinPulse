@@ -225,3 +225,11 @@ PinPulse/
 - Older `apiItems`, `jsonPath`, and `taskbar...` keys are read for backward compatibility. Saved configuration uses the current keys.
 - Historical taskbar anchor/offset settings are ignored because the current UI is a free-floating window.
 - The default public endpoints are examples and may be subject to provider availability, rate limits, or schema changes.
+
+### Image responses (Windows)
+
+Direct PNG, JPEG, GIF and BMP responses display automatically without an image template. GIF uses a static frame; SVG and WebP are not supported.
+
+For JSON such as `{"image":"https://example.com/chart.png"}`, use the item template `![image](${$.image})`. Relative URLs and Base64 image data URIs also work. Text and multiple image markers can be combined. URL-encode spaces and parentheses in image URLs. API headers are not forwarded to image downloads.
+
+Text appears above images, which are stacked in item order and scaled down proportionally within the configured window limits (or screen working area when unset). Test Item includes an image preview. Responses are limited to 10 MB and individual images to 20 million pixels. Failed downloads or decoding retain the last successful result under the existing refresh policy.

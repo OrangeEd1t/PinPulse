@@ -116,7 +116,7 @@ namespace PinPulse
             }
 
             isRefreshing = true;
-            monitorService.FetchAsync(config).ContinueWith(delegate(Task<string> task)
+            monitorService.FetchAsync(config).ContinueWith(delegate(Task<MonitorContent> task)
             {
                 if (isDisposed)
                 {
@@ -124,7 +124,7 @@ namespace PinPulse
                     return;
                 }
 
-                string text = null;
+                MonitorContent text = null;
                 string error = null;
                 if (task.IsFaulted)
                 {
@@ -150,7 +150,7 @@ namespace PinPulse
             }, TaskScheduler.Default);
         }
 
-        private void ShowText(string text)
+        private void ShowText(MonitorContent content)
         {
             if (isDisposed)
             {
@@ -158,8 +158,8 @@ namespace PinPulse
             }
 
             isRefreshing = false;
-            monitorForm.SetText(text, false);
-            notifyIcon.Text = TruncateNotifyText("PinPulse - " + text);
+            monitorForm.SetContent(content);
+            notifyIcon.Text = TruncateNotifyText("PinPulse - " + content.Text);
         }
 
         private void ShowError(string message)

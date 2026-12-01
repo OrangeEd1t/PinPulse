@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -13,7 +14,7 @@ namespace PinPulse
     {
         private readonly Dictionary<string, CachedApiItem> cachedItems = new Dictionary<string, CachedApiItem>(StringComparer.OrdinalIgnoreCase);
 
-        public Task<string> FetchAsync(AppConfig config)
+        public Task<MonitorContent> FetchAsync(AppConfig config)
         {
             return Task.Factory.StartNew(delegate
             {
@@ -21,7 +22,9 @@ namespace PinPulse
             });
         }
 
-        internal static string Download(ApiItemConfig item, int fallbackTimeoutSeconds)
+        private const int MaxResponseBytes = 10 * 1024 * 1024;
+
+        private static byte[] DownloadBytes(ApiItemConfig item, int fallbackTimeoutSeconds, out string contentType)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             int timeoutSeconds = item.TimeoutSeconds > 0 ? item.TimeoutSeconds : fallbackTimeoutSeconds;
@@ -56,15 +59,25 @@ namespace PinPulse
 
             using (WebResponse response = request.GetResponse())
             using (Stream stream = response.GetResponseStream())
-            using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+            using (MemoryStream buffer = new MemoryStream())
             {
-                return reader.ReadToEnd();
+                contentType = response.ContentType ?? "";
+                byte[] chunk = new byte[8192];
+                int count;
+                while ((count = stream.Read(chunk, 0, chunk.Length)) > 0)
+                {
+                    if (buffer.Length + count > MaxResponseBytes)
+                        throw new InvalidOperationException("Response exceeds 10 MB.");
+                    buffer.Write(chunk, 0, count);
+                }
+                return buffer.ToArray();
             }
         }
 
-        private string FetchConfiguredItems(AppConfig config)
+        private MonitorContent FetchConfiguredItems(AppConfig config)
         {
             List<string> parts = new List<string>();
+            MonitorContent result = new MonitorContent();
             DateTime now = DateTime.Now;
             for (int i = 0; i < config.Items.Count; i++)
             {
@@ -83,10 +96,10 @@ namespace PinPulse
                 {
                     try
                     {
-                        string rawResponse;
-                        string text = RenderItem(item, config.RequestTimeoutSeconds, out rawResponse);
+                        MonitorContent content = RenderItem(item, config.RequestTimeoutSeconds);
                         cached = new CachedApiItem();
-                        cached.Text = text;
+                        content.RawResponse = "";
+                        cached.Content = content;
                         cached.LastFetched = now;
                         cachedItems[id] = cached;
                         hasCache = true;
@@ -96,7 +109,8 @@ namespace PinPulse
                         if (!hasCache)
                         {
                             cached = new CachedApiItem();
-                            cached.Text = item.DisplayName(i) + ": --";
+                            cached.Content = new MonitorContent();
+                            cached.Content.Text = item.DisplayName(i) + ": --";
                             cached.LastFetched = now;
                             cachedItems[id] = cached;
                             hasCache = true;
@@ -104,9 +118,10 @@ namespace PinPulse
                     }
                 }
 
-                if (hasCache && cached != null && !String.IsNullOrEmpty(cached.Text))
+                if (hasCache && cached != null && cached.Content != null)
                 {
-                    parts.Add(cached.Text);
+                    parts.Add(cached.Content.Text);
+                    result.Images.AddRange(cached.Content.Images);
                 }
             }
 
@@ -116,25 +131,75 @@ namespace PinPulse
             }
 
             string joinedItems = String.Join(AppConfig.DecodeTextEscapes(config.ItemSeparator), parts.ToArray());
-            return RenderDisplayTemplate(config.DisplayTemplate, joinedItems, parts.Count, now);
+            result.Text = RenderDisplayTemplate(config.DisplayTemplate, joinedItems, parts.Count, now);
+            return result;
         }
 
-        internal static string RenderItem(ApiItemConfig item, int fallbackTimeoutSeconds, out string rawResponse)
+        internal static MonitorContent RenderItem(ApiItemConfig item, int fallbackTimeoutSeconds)
         {
-            rawResponse = "";
-            if (item == null)
-            {
-                return "--";
-            }
-
+            MonitorContent result = new MonitorContent();
+            if (item == null) { result.Text = "--"; return result; }
             AppConfig.ApplyItemTypeDefaults(item);
             if (item.Type == ApiItemConfig.TypeHttpStatus)
             {
-                return RenderHttpStatus(item, fallbackTimeoutSeconds, out rawResponse);
+                result.Text = RenderHttpStatus(item, fallbackTimeoutSeconds, out result.RawResponse);
+                return result;
             }
+            string contentType;
+            byte[] bytes = DownloadBytes(item, fallbackTimeoutSeconds, out contentType);
+            if (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) || IsImage(bytes))
+            {
+                AddImage(result, bytes);
+                result.RawResponse = contentType + " (" + bytes.Length + " bytes)";
+                return result;
+            }
+            using (StreamReader reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true))
+                result.RawResponse = reader.ReadToEnd();
+            string rendered = JsonTemplateRenderer.Render(result.RawResponse, AppConfig.DecodeTextEscapes(item.Template));
+            result.Text = Regex.Replace(rendered, @"!\[[^\]]*\]\(([^\s)]+)\)", delegate(Match match)
+            {
+                string source = match.Groups[1].Value;
+                byte[] imageBytes;
+                if (source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    int comma = source.IndexOf(',');
+                    if (comma < 0 || !source.Substring(0, comma).EndsWith(";base64", StringComparison.OrdinalIgnoreCase)
+                        || source.Length > MaxResponseBytes * 4 / 3 + 1024)
+                        throw new InvalidOperationException("Invalid image data URI.");
+                    imageBytes = Convert.FromBase64String(source.Substring(comma + 1));
+                }
+                else
+                {
+                    Uri uri = new Uri(new Uri(item.Url), source);
+                    if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                        throw new InvalidOperationException("Image URL must use HTTP or HTTPS.");
+                    // Image hosts must not receive credentials from the API request.
+                    ApiItemConfig imageItem = new ApiItemConfig();
+                    imageItem.Url = uri.AbsoluteUri;
+                    imageItem.Method = "GET";
+                    imageItem.TimeoutSeconds = item.TimeoutSeconds;
+                    imageBytes = DownloadBytes(imageItem, fallbackTimeoutSeconds, out contentType);
+                }
+                AddImage(result, imageBytes);
+                return "";
+            });
+            return result;
+        }
 
-            rawResponse = Download(item, fallbackTimeoutSeconds);
-            return JsonTemplateRenderer.Render(rawResponse, AppConfig.DecodeTextEscapes(item.Template));
+        private static bool IsImage(byte[] bytes)
+        {
+            return bytes.Length >= 12 &&
+                ((bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47) ||
+                 (bytes[0] == 0xff && bytes[1] == 0xd8) ||
+                 (bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F') ||
+                 (bytes[0] == 'B' && bytes[1] == 'M'));
+        }
+
+        private static void AddImage(MonitorContent content, byte[] bytes)
+        {
+            if (bytes.Length > MaxResponseBytes) throw new InvalidOperationException("Image exceeds 10 MB.");
+            using (System.Drawing.Bitmap image = MonitorContent.DecodeImage(bytes)) { }
+            content.Images.Add(bytes);
         }
 
         private static string RenderHttpStatus(ApiItemConfig item, int fallbackTimeoutSeconds, out string rawResponse)
@@ -223,7 +288,7 @@ namespace PinPulse
 
         private sealed class CachedApiItem
         {
-            public string Text;
+            public MonitorContent Content;
             public DateTime LastFetched;
         }
     }

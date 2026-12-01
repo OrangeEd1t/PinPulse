@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -27,6 +28,9 @@ namespace PinPulse
         private bool dragging;
         private bool initialPositionApplied;
         private Point dragOffset;
+        private readonly List<Bitmap> displayImages = new List<Bitmap>();
+        private readonly List<RectangleF> imageBounds = new List<RectangleF>();
+        private int textHeight;
         private string displayText = "BTC --   ETH --";
         private Color displayColor = Color.Black;
         private bool displayIsError;
@@ -147,10 +151,32 @@ namespace PinPulse
             positionSaveTimer.Dispose();
             notifyIcon.Visible = false;
             notifyIcon.Dispose();
+            ClearImages();
             base.OnFormClosed(e);
         }
 
+        private void ClearImages()
+        {
+            foreach (Bitmap image in displayImages) image.Dispose();
+            displayImages.Clear();
+            imageBounds.Clear();
+        }
+
+        public void SetContent(MonitorContent content)
+        {
+            if (IsDisposed || isClosing) return;
+            ClearImages();
+            foreach (byte[] bytes in content.Images) displayImages.Add(MonitorContent.DecodeImage(bytes));
+            UpdateText(content.Text, false);
+        }
+
         public void SetText(string text, bool isError)
+        {
+            ClearImages();
+            UpdateText(text, isError);
+        }
+
+        private void UpdateText(string text, bool isError)
         {
             if (IsDisposed || isClosing)
             {
@@ -160,12 +186,8 @@ namespace PinPulse
             displayText = String.IsNullOrEmpty(text) ? "" : text;
             displayIsError = isError;
             displayColor = isError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
-            if (isSettingsOpen)
-            {
-                return;
-            }
-
             ResizeToText();
+            if (isSettingsOpen) return;
             EnsureShown();
             RenderLayeredWindow();
         }
@@ -285,7 +307,7 @@ namespace PinPulse
             }
 
             isRefreshing = true;
-            monitorService.FetchAsync(config).ContinueWith(delegate(Task<string> task)
+            monitorService.FetchAsync(config).ContinueWith(delegate(Task<MonitorContent> task)
             {
                 if (IsDisposed || isClosing || !IsHandleCreated)
                 {
@@ -333,10 +355,10 @@ namespace PinPulse
             }, TaskScheduler.Default);
         }
 
-        private void ShowText(string text)
+        private void ShowText(MonitorContent content)
         {
-            SetText(text, false);
-            notifyIcon.Text = TruncateNotifyText("PinPulse - " + text);
+            SetContent(content);
+            notifyIcon.Text = TruncateNotifyText("PinPulse - " + content.Text);
         }
 
         private void ShowError(string message)
@@ -564,6 +586,32 @@ namespace PinPulse
                 }
             }
 
+            imageBounds.Clear();
+            textHeight = targetHeight;
+            if (displayImages.Count > 0)
+            {
+                if (String.IsNullOrWhiteSpace(displayText)) textHeight = 0;
+                Rectangle area = Screen.FromControl(this).WorkingArea;
+                int widthLimit = Math.Max(1, (maxWidth > 0 ? maxWidth : area.Width) - Padding.Horizontal);
+                int heightLimit = Math.Max(1, (maxHeight > 0 ? maxHeight : area.Height) - Padding.Vertical - textHeight - 4);
+                float imageWidth = 0, imageHeight = 0;
+                foreach (Bitmap image in displayImages)
+                {
+                    imageWidth = Math.Max(imageWidth, image.Width);
+                    imageHeight += image.Height;
+                }
+                float scale = Math.Min(1F, Math.Min(widthLimit / imageWidth, heightLimit / imageHeight));
+                int imageAreaWidth = Math.Max(1, (int)Math.Ceiling(imageWidth * scale));
+                targetWidth = Math.Min(widthLimit + Padding.Horizontal, Math.Max(targetWidth, imageAreaWidth + Padding.Horizontal));
+                float y = Padding.Top + textHeight;
+                foreach (Bitmap image in displayImages)
+                {
+                    float w = image.Width * scale, h = image.Height * scale;
+                    imageBounds.Add(new RectangleF((targetWidth - w) / 2F, y, w, h));
+                    y += h;
+                }
+                targetHeight = textHeight + (int)Math.Ceiling(imageHeight * scale);
+            }
             Width = targetWidth;
             int naturalHeight = Math.Max(28, targetHeight + Padding.Vertical + 4);
             Height = maxHeight > 0 ? Math.Min(naturalHeight, maxHeight) : naturalHeight;
@@ -623,9 +671,17 @@ namespace PinPulse
                             Padding.Left,
                             Padding.Top,
                             Math.Max(1, Width - Padding.Horizontal),
-                            Math.Max(1, Height - Padding.Vertical));
-                        graphics.DrawString(displayText, Font, brush, rect, format);
+                            Math.Max(1, displayImages.Count > 0 ? textHeight : Height - Padding.Vertical));
+                        if (displayImages.Count == 0 || textHeight > 0)
+                            graphics.DrawString(displayText, Font, brush, rect, format);
                     }
+                }
+
+                using (Graphics graphics = Graphics.FromImage(highResBitmap))
+                {
+                    graphics.ScaleTransform(renderScale, renderScale);
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    for (int i = 0; i < displayImages.Count; i++) graphics.DrawImage(displayImages[i], imageBounds[i]);
                 }
 
                 using (Graphics graphics = Graphics.FromImage(bitmap))
