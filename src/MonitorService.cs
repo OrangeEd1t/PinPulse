@@ -6,7 +6,6 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 
 namespace PinPulse
 {
@@ -57,7 +56,17 @@ namespace PinPulse
                 }
             }
 
-            using (WebResponse response = request.GetResponse())
+            WebResponse response;
+            try
+            {
+                response = request.GetResponse();
+            }
+            catch (WebException ex)
+            {
+                if (ex.Response != null) ex.Response.Close();
+                throw;
+            }
+            using (response)
             using (Stream stream = response.GetResponseStream())
             using (MemoryStream buffer = new MemoryStream())
             {
@@ -79,15 +88,18 @@ namespace PinPulse
             List<string> parts = new List<string>();
             MonitorContent result = new MonitorContent();
             DateTime now = DateTime.Now;
-            for (int i = 0; i < config.Items.Count; i++)
+            List<ApiItemConfig> items = config.Items;
+            HashSet<string> activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < items.Count; i++)
             {
-                ApiItemConfig item = config.Items[i];
+                ApiItemConfig item = items[i];
                 if (item == null || !item.Enabled)
                 {
                     continue;
                 }
 
                 string id = item.EffectiveId(i);
+                activeIds.Add(id);
                 CachedApiItem cached;
                 bool hasCache = cachedItems.TryGetValue(id, out cached);
                 int intervalSeconds = item.IntervalSeconds > 0 ? item.IntervalSeconds : config.RefreshSeconds;
@@ -123,6 +135,14 @@ namespace PinPulse
                     parts.Add(cached.Content.Text);
                     result.Images.AddRange(cached.Content.Images);
                 }
+            }
+
+            if (cachedItems.Count != activeIds.Count)
+            {
+                List<string> removed = new List<string>();
+                foreach (string id in cachedItems.Keys)
+                    if (!activeIds.Contains(id)) removed.Add(id);
+                foreach (string id in removed) cachedItems.Remove(id);
             }
 
             if (parts.Count == 0)
@@ -226,6 +246,7 @@ namespace PinPulse
                 stopwatch.Stop();
                 HttpWebResponse response = ex.Response as HttpWebResponse;
                 if (response != null)
+                using (response)
                 {
                     rawResponse = ((int)response.StatusCode).ToString() + " " + response.StatusDescription + " in " + stopwatch.ElapsedMilliseconds.ToString() + " ms";
                     return item.DisplayName(0) + " ERR " + ((int)response.StatusCode).ToString();

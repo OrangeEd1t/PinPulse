@@ -1,0 +1,24 @@
+{
+  "cases": [
+    { "json": "{\"price\":12.345}", "template": "${$.price:0.00}", "expected": "12.35" },
+    { "json": "{\"a\":{\"b\":7}}", "template": "value=$.a.b", "expected": "value=7" },
+    { "json": "{\"list\":[1,2,3]}", "template": "${$.list[-1]}", "expected": "3" },
+    { "json": "{\"list\":[1]}", "template": "${$.list[5]}", "expected": "--" },
+    { "json": "{\"a\":{\"price\":9}}", "template": "$..price", "expected": "9" },
+    { "json": "{}", "template": "${$.missing}", "expected": "--" },
+    { "json": "{\"v\":null}", "template": "${$.v}", "expected": "--" },
+    { "json": "{\"v\":true}", "template": "${$.v}", "expected": "true" },
+    { "json": "{\"a.b\":\"中文\"}", "template": "${$['a.b']}", "expected": "中文" },
+    { "json": "{\"a:b\":5}", "template": "${$['a:b']:0.00}", "expected": "5.00" },
+    { "json": "{}", "template": "$$100", "expected": "$100" },
+    { "json": "{\"v\":12345.678}", "template": "${$.v:N2}", "expected": "12,345.68" },
+    { "json": "{\"v\":-1.25}", "template": "${$.v:F2}", "expected": "-1.25" },
+    { "json": "{\"v\":\"12.34\"}", "template": "${$.v:0.00}", "expected": "12.34" },
+    { "json": "{\"z\":1,\"a\":2}", "template": "${$}", "expected": "{\"z\":1,\"a\":2}" },
+    { "json": "plain text", "template": "", "expected": "plain text" },
+    { "json": "{\"v\":1234.5}", "template": "${$.v:#,##0.##}", "expected": "1,234.5" },
+    { "json": "{\"v\":0.1234}", "template": "${$.v:P2}", "expected": "12.34 %" },
+    { "json": "{\"v\":12345.678}", "template": "${$.v:E2}", "expected": "1.23E+004" },
+    { "json": "{\"v\":42}", "template": "${$.v:D5}", "expected": "00042" }
+  ]
+}

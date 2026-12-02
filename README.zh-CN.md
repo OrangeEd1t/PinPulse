@@ -22,9 +22,10 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 
 环境要求：
 
-- 64 位 Windows
-- .NET Framework 4.x，并包含 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 编译器
-- PowerShell
+- 64 位 Windows 10 / 11
+- 构建时使用 [Zig 0.13.0](https://ziglang.org/download/0.13.0/)，可放在 `bin/tools/zig-windows-x86_64-0.13.0/`，也可通过 `-ZigPath` 指定，无需全局安装
+- 设置程序及其构建需要 .NET Framework 4.x；常驻监控进程不加载 .NET
+- PowerShell；运行原生集成测试还需要 Python 3
 
 在仓库根目录构建并运行：
 
@@ -33,7 +34,28 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 .\PinPulse.exe
 ```
 
-构建过程不依赖 NuGet。脚本会编译 `src/` 下的全部 `.cs` 文件，并在仓库根目录生成 `PinPulse.exe`。
+默认生成两个文件，应放在同一目录分发：
+
+- `PinPulse.exe`：64 位 C++ / Win32 原生监控程序，使用 WinHTTP 请求、GDI+ 绘制和系统托盘，不驻留 CLR。
+- `PinPulse.Settings.exe`：按需打开的现有 WinForms 设置界面，保留监控项编辑、测试及显示设置；保存后通知原生进程重新加载配置，关闭后退出。
+
+最小 Windows 运行目录只需保留这两个程序和自己的 `config.json`。`bin/` 中的 Zig 工具链、下载压缩包、旧构建及测试输出均不参与运行；删除本地 Zig 后，再次编译前需重新下载或通过 `-ZigPath` 指定。源码和 `native/vendor/`（含 JSON 库许可证）应保留，供后续构建使用。
+
+原生进程仅在内容或样式变化时绘制，图片由缓存和窗口共享，网络请求在独立工作线程执行。退出会取消正在进行的请求。没有强制 GC 或裁剪工作集。
+
+构建过程不依赖 NuGet。JSON 解析使用仓库内固定版本的 nlohmann/json 3.11.3（MIT，许可证位于 `native/vendor/`）。如需指定输出目录、运行测试或构建保留的 C# 版本：
+
+```powershell
+.\build.ps1 -OutputPath .\bin\native\PinPulse.exe
+.\tests\run-native.ps1
+.\tests\run.ps1
+.\tests\run.ps1 -Platform x64
+.\build.ps1 -Managed -Platform x86 -OutputPath .\bin\managed\PinPulse.exe
+```
+
+原生版本固定为 x64：Zig 0.13.0 的 x86 C++ 异常处理在本机测试中无法可靠工作。32 位仅保留为托管版本的构建选项。
+
+本机本地 HTTP 测试中，原生文字场景私有工作集约 2.96 MiB、私有提交约 3.87 MiB、总工作集约 20.52 MiB；16×16 PNG 场景分别约 2.98 / 3.89 / 20.71 MiB。它们是不同统计口径，不能互相替代，也不能代表包含真实 API、TLS 或大图片的日常占用。可运行 `tests/run-native.ps1` 重测。
 
 首次启动会在可执行文件旁创建 `config.json`。程序仅允许同时运行一个实例。
 
@@ -191,7 +213,7 @@ Program / App Delegate
                                                         └── 悬浮窗 + 托盘/菜单栏
 ```
 
-Windows 从 `Program.Main` 启动并创建 `MonitorForm`。该窗体负责刷新计时器、托盘图标、设置流程、窗口绘制和 `MonitorService`。数据服务请求已启用的监控项、缓存渲染结果，并将 JSON 数据提取交给 `JsonTemplateRenderer`。
+Windows 默认从 `native/WinMain.cpp` 启动，由原生应用协调悬浮窗、托盘、计时器与设置子进程。`native/Core.cpp` 负责配置、WinHTTP 请求、监控项缓存与模板渲染。工作线程独占数据服务，UI 线程接收结果快照，配置代次用于丢弃保存设置前的过期结果。原有 C# 实现保留用于独立设置程序和托管回退版本。
 
 macOS 版本使用原生 Swift/AppKit 实现相同的数据流，由应用委托协调菜单栏、悬浮面板、配置存储、启动项管理和数据服务。
 
@@ -202,17 +224,21 @@ PinPulse/
 ├── README.md                    英文文档
 ├── README.zh-CN.md              简体中文文档
 ├── config.example.json          两个平台共用的配置示例
-├── build.ps1                    Windows 构建脚本
+├── build.ps1                    Windows 原生程序与设置程序构建
+├── build-managed.ps1            保留的托管版本构建
+├── native/
+│   ├── WinMain.cpp              原生入口、悬浮窗、托盘、设置子进程
+│   ├── Core.cpp / Core.h        配置、HTTP、缓存、图片和模板
+│   └── vendor/                  固定版本 JSON 库及 MIT 许可证
 ├── src/
-│   ├── Program.cs               Windows 入口、单实例控制、崩溃日志
+│   ├── Program.cs               设置程序入口、托管版本入口
 │   ├── MonitorForm.cs           悬浮窗、托盘菜单、计时器、拖动和绘制
 │   ├── SettingsForm.cs          Windows 设置界面和监控项测试
 │   ├── AppConfig.cs             配置读取、校验、迁移和类型默认值
 │   ├── MonitorService.cs        HTTP 请求、监控项调度/缓存、结果组合
 │   ├── JsonTemplateRenderer.cs  JSON 路径求值和格式化
 │   ├── Localization.cs          Windows 中英文界面文本
-│   ├── StartupManager.cs        Windows 启动文件夹快捷方式管理
-│   └── MonitorContext.cs        保留的旧应用上下文；Program.Main 当前未使用
+│   └── StartupManager.cs        Windows 启动文件夹快捷方式管理
 ├── macos/
 │   ├── PinPulse.swift           AppKit UI、配置、网络、模板和本地化
 │   └── build.sh                 构建 macOS `.app` 包
@@ -221,7 +247,10 @@ PinPulse/
 
 ## 兼容性说明
 
-- Windows 和 macOS 共用当前的 `items` 与 `window...` 配置结构。
+- Windows 和 macOS 继续共用当前的 `items` 与 `window...` 配置结构。macOS Swift 代码和构建脚本未改动；本次在 Windows 上验证，尚未完成 Mac 实机构建或运行测试。
+- `tests/template-cases.json` 为原生与托管 Windows 实现共用的模板测试数据；macOS 尚未接入自动化测试。
+- 原生模板覆盖现有 JSON 路径子集及常用数字格式（如 `0.00`、`#,##0.##`、`N2`、`F2`、`P2`、`E2`、`D5`），没有实现 .NET 的完整自定义数字格式语言。
+- HTTP(S) 重定向最多跟随 5 次，拒绝 HTTPS 降级；跨源重定向不会转发原请求的自定义请求头。
 - 为兼容旧版，仍可读取 `apiItems`、`jsonPath` 和 `taskbar...` 字段；保存时会写入当前字段。
 - 旧版任务栏锚点和偏移设置在当前自由悬浮窗模式下不再生效。
 - 默认公共 API 仅作为示例，可能受服务可用性、频率限制或响应结构变化影响。

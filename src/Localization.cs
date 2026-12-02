@@ -224,7 +224,7 @@ namespace PinPulse
             ChineseText["ItemUrl"] = "接口地址";
             ChineseText["ItemMethod"] = "方法";
             ChineseText["ItemTemplate"] = "显示内容";
-            ChineseText["ItemTemplateHint"] = "文字：${$.price:0.00}；图片：![图片](${ $.url })。直接返回图片时自动显示。";
+            ChineseText["ItemTemplateHint"] = "文字：${$.price:0.00}；图片：![image](${$.url})。直接返回图片时自动显示。";
             ChineseText["ItemUseGlobalTiming"] = "使用通用刷新和超时设置";
             ChineseText["ItemInterval"] = "刷新间隔";
             ChineseText["ItemTimeout"] = "超时";

@@ -28,6 +28,9 @@ namespace PinPulse
         private bool dragging;
         private bool initialPositionApplied;
         private Point dragOffset;
+        private Font displayFont;
+        private bool renderDirty = true;
+        private readonly List<byte[]> displayImageSources = new List<byte[]>();
         private readonly List<Bitmap> displayImages = new List<Bitmap>();
         private readonly List<RectangleF> imageBounds = new List<RectangleF>();
         private int textHeight;
@@ -39,11 +42,6 @@ namespace PinPulse
         private bool windowTextWrap;
         private int maxWidth;
         private int maxHeight;
-
-        public MonitorForm()
-            : this(null, null)
-        {
-        }
 
         public MonitorForm(string appDir, AppConfig config)
         {
@@ -60,7 +58,7 @@ namespace PinPulse
             TopMost = true;
             BackColor = Color.Black;
             ForeColor = Color.Black;
-            Font = CreateDisplayFont(config);
+            SetDisplayFont(config);
             displayColor = displayIsError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             Height = 34;
             Width = 420;
@@ -140,39 +138,85 @@ namespace PinPulse
             }
         }
 
-        protected override void OnFormClosed(FormClosedEventArgs e)
+        protected override void Dispose(bool disposing)
         {
-            isClosing = true;
-            refreshTimer.Stop();
-            visibilityTimer.Stop();
-            positionSaveTimer.Stop();
-            refreshTimer.Dispose();
-            visibilityTimer.Dispose();
-            positionSaveTimer.Dispose();
-            notifyIcon.Visible = false;
-            notifyIcon.Dispose();
-            ClearImages();
-            base.OnFormClosed(e);
+            if (disposing && !isClosingResourcesDisposed)
+            {
+                isClosingResourcesDisposed = true;
+                isClosing = true;
+                if (refreshTimer != null) refreshTimer.Dispose();
+                if (visibilityTimer != null) visibilityTimer.Dispose();
+                if (positionSaveTimer != null) positionSaveTimer.Dispose();
+                SetMenu(null);
+                if (notifyIcon != null)
+                {
+                    Icon icon = notifyIcon.Icon;
+                    notifyIcon.Visible = false;
+                    notifyIcon.Dispose();
+                    if (icon != null) icon.Dispose();
+                }
+                ClearImages();
+            }
+            base.Dispose(disposing);
+            if (disposing && displayFont != null)
+            {
+                displayFont.Dispose();
+                displayFont = null;
+            }
+        }
+
+        private bool isClosingResourcesDisposed;
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            renderDirty = true;
+            base.OnHandleCreated(e);
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            renderDirty = true;
+            base.OnSizeChanged(e);
         }
 
         private void ClearImages()
         {
             foreach (Bitmap image in displayImages) image.Dispose();
             displayImages.Clear();
+            displayImageSources.Clear();
             imageBounds.Clear();
+            renderDirty = true;
         }
 
         public void SetContent(MonitorContent content)
         {
             if (IsDisposed || isClosing) return;
-            ClearImages();
-            foreach (byte[] bytes in content.Images) displayImages.Add(MonitorContent.DecodeImage(bytes));
+            bool sameImages = displayImageSources.Count == content.Images.Count;
+            for (int i = 0; sameImages && i < content.Images.Count; i++)
+                sameImages = Object.ReferenceEquals(displayImageSources[i], content.Images[i]);
+            if (!sameImages)
+            {
+                // Decode before replacing the currently displayed images so failures leave it intact.
+                List<Bitmap> decoded = new List<Bitmap>();
+                try
+                {
+                    foreach (byte[] bytes in content.Images) decoded.Add(MonitorContent.DecodeImage(bytes));
+                }
+                catch
+                {
+                    foreach (Bitmap image in decoded) image.Dispose();
+                    throw;
+                }
+                ClearImages();
+                displayImages.AddRange(decoded);
+                displayImageSources.AddRange(content.Images);
+            }
             UpdateText(content.Text, false);
         }
 
         public void SetText(string text, bool isError)
         {
-            ClearImages();
+            if (displayImages.Count > 0) ClearImages();
             UpdateText(text, isError);
         }
 
@@ -183,7 +227,10 @@ namespace PinPulse
                 return;
             }
 
-            displayText = String.IsNullOrEmpty(text) ? "" : text;
+            text = text ?? "";
+            if (!renderDirty && displayText == text && displayIsError == isError) return;
+            renderDirty = true;
+            displayText = text;
             displayIsError = isError;
             displayColor = isError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             ResizeToText();
@@ -200,9 +247,10 @@ namespace PinPulse
             }
 
             this.config = config;
+            renderDirty = true;
             maxWidth = config.TaskbarMaxWidth <= 0 ? 0 : Clamp(config.TaskbarMaxWidth, 80, 4000);
             maxHeight = config.WindowMaxHeight <= 0 ? 0 : Clamp(config.WindowMaxHeight, 28, 4000);
-            Font = CreateDisplayFont(config);
+            SetDisplayFont(config);
             displayColor = displayIsError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             windowBackgroundColor = ParseColor(config.WindowBackgroundColor, Color.White);
             windowBackgroundTransparent = config.WindowBackgroundTransparent;
@@ -224,6 +272,7 @@ namespace PinPulse
                 activeMenu.Closed -= MenuClosed;
             }
 
+            ContextMenuStrip oldMenu = activeMenu;
             activeMenu = menu;
             if (activeMenu != null)
             {
@@ -232,7 +281,8 @@ namespace PinPulse
             }
 
             ContextMenuStrip = null;
-            notifyIcon.ContextMenuStrip = menu;
+            if (notifyIcon != null) notifyIcon.ContextMenuStrip = menu;
+            if (oldMenu != null && oldMenu != menu) oldMenu.Dispose();
         }
 
         public void EnsureShown()
@@ -270,21 +320,6 @@ namespace PinPulse
             {
                 visibilityTimer.Start();
             }
-        }
-
-        public bool AttachToTaskbar()
-        {
-            return false;
-        }
-
-        public void PositionInTaskbar()
-        {
-            EnsureShown();
-        }
-
-        public void ReattachIfNeeded()
-        {
-            EnsureShown();
         }
 
         private ContextMenuStrip BuildMenu()
@@ -631,7 +666,7 @@ namespace PinPulse
 
         private void RenderLayeredWindowCore()
         {
-            if (IsDisposed || !IsHandleCreated || Width <= 0 || Height <= 0)
+            if (!renderDirty || IsDisposed || !IsHandleCreated || Width <= 0 || Height <= 0)
             {
                 return;
             }
@@ -731,7 +766,8 @@ namespace PinPulse
                     blend.BlendFlags = 0;
                     blend.SourceConstantAlpha = 255;
                     blend.AlphaFormat = AC_SRC_ALPHA;
-                    UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memoryDc, ref source, 0, ref blend, ULW_ALPHA);
+                    if (UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memoryDc, ref source, 0, ref blend, ULW_ALPHA))
+                        renderDirty = false;
                 }
                 finally
                 {
@@ -794,6 +830,20 @@ namespace PinPulse
             return value;
         }
 
+        private void SetDisplayFont(AppConfig value)
+        {
+            Font next = CreateDisplayFont(value);
+            if (displayFont != null && displayFont.Equals(next))
+            {
+                next.Dispose();
+                return;
+            }
+            Font previous = displayFont;
+            displayFont = next;
+            Font = displayFont;
+            if (previous != null) previous.Dispose();
+        }
+
         private static Font CreateDisplayFont(AppConfig config)
         {
             string family = config == null || String.IsNullOrWhiteSpace(config.TaskbarFontFamily)
@@ -844,7 +894,7 @@ namespace PinPulse
             {
             }
 
-            return SystemIcons.Application;
+            return (Icon)SystemIcons.Application.Clone();
         }
 
         protected override void WndProc(ref Message m)

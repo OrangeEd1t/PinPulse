@@ -22,9 +22,10 @@ PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. 
 
 Requirements:
 
-- 64-bit Windows
-- .NET Framework 4.x, including the compiler at `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
-- PowerShell
+- 64-bit Windows 10 / 11
+- [Zig 0.13.0](https://ziglang.org/download/0.13.0/) for compilation, either on PATH, under `bin/tools/zig-windows-x86_64-0.13.0/`, or supplied with `-ZigPath`
+- .NET Framework 4.x for the settings helper and its compiler; the resident monitor does not load .NET
+- PowerShell; Python 3 is also required for native integration tests
 
 Build and run from the repository root:
 
@@ -33,7 +34,24 @@ Build and run from the repository root:
 .\PinPulse.exe
 ```
 
-The build has no NuGet dependencies. It compiles every `.cs` file under `src/` and writes `PinPulse.exe` to the repository root.
+Distribute both generated executables together:
+
+- `PinPulse.exe`: an x64 C++ / Win32 resident monitor using WinHTTP, GDI+, and the system tray.
+- `PinPulse.Settings.exe`: the existing WinForms settings UI, launched only when requested. It preserves editing, item testing, and display preferences, notifies the monitor after saving, and exits when closed.
+
+For a minimal Windows installation, keep these two executables and your `config.json`. The `bin/` directory (including Zig, its download archive, old builds, and test output) is not needed at runtime. Removing the local Zig toolchain means it must be downloaded again or supplied with `-ZigPath` before rebuilding. Keep source files and `native/vendor/` for future builds, including the JSON library license.
+
+The native monitor redraws on content or style changes, shares decoded images between its cache and window, and cancels pending requests on exit. No forced garbage collection or working-set trimming is used. The build has no NuGet dependencies; nlohmann/json 3.11.3 and its MIT license are vendored under `native/vendor/`.
+
+```powershell
+.\build.ps1 -OutputPath .\bin\native\PinPulse.exe
+.\tests\run-native.ps1
+.\tests\run.ps1
+.\tests\run.ps1 -Platform x64
+.\build.ps1 -Managed -Platform x86 -OutputPath .\bin\managed\PinPulse.exe
+```
+
+Native builds require x64: the Zig 0.13.0 x86 C++ exception path failed local testing. The managed fallback still supports x86.
 
 On first launch, `config.json` is created beside the executable. Only one instance can run at a time.
 
@@ -191,7 +209,7 @@ Program / App delegate
                                                                   └── floating window + tray/menu bar
 ```
 
-Windows starts in `Program.Main`, which creates `MonitorForm`. The form owns the refresh timers, tray icon, settings workflow, window rendering, and `MonitorService`. The service requests enabled items, caches their rendered text, and delegates JSON extraction to `JsonTemplateRenderer`.
+Windows starts in `native/WinMain.cpp`, which coordinates the floating window, tray, timers, and settings subprocess. `native/Core.cpp` owns configuration, WinHTTP requests, item caches, image decoding, and templates. The worker exclusively owns the service; immutable results carry a configuration generation so stale updates can be discarded. The C# implementation remains available for the settings helper and managed fallback.
 
 The macOS implementation follows the same data flow in native Swift/AppKit. Its app delegate coordinates the menu bar, floating panel, configuration store, startup manager, and monitor service.
 
@@ -202,17 +220,18 @@ PinPulse/
 ├── README.md                    English documentation
 ├── README.zh-CN.md              Simplified Chinese documentation
 ├── config.example.json          Shared configuration example
+├── native/                      Native Win32 monitor and vendored JSON library
+├── build-managed.ps1            Managed fallback build
 ├── build.ps1                    Windows build script
 ├── src/
-│   ├── Program.cs               Windows entry point, single-instance guard, crash logging
+│   ├── Program.cs               Settings entry point and managed fallback
 │   ├── MonitorForm.cs           Floating window, tray menu, timers, dragging, rendering
 │   ├── SettingsForm.cs          Windows settings and item test UI
 │   ├── AppConfig.cs             Config loading, validation, migration, and item defaults
 │   ├── MonitorService.cs        HTTP requests, item scheduling/cache, final composition
 │   ├── JsonTemplateRenderer.cs  JSON path evaluation and value formatting
 │   ├── Localization.cs          Chinese and English Windows strings
-│   ├── StartupManager.cs        Windows Startup-folder shortcut management
-│   └── MonitorContext.cs        Legacy application context; not used by Program.Main
+│   └── StartupManager.cs        Windows Startup-folder shortcut management
 ├── macos/
 │   ├── PinPulse.swift           AppKit UI, config, networking, templates, localization
 │   └── build.sh                 Builds the macOS `.app` bundle
@@ -233,3 +252,7 @@ Direct PNG, JPEG, GIF and BMP responses display automatically without an image t
 For JSON such as `{"image":"https://example.com/chart.png"}`, use the item template `![image](${$.image})`. Relative URLs and Base64 image data URIs also work. Text and multiple image markers can be combined. URL-encode spaces and parentheses in image URLs. API headers are not forwarded to image downloads.
 
 Text appears above images, which are stacked in item order and scaled down proportionally within the configured window limits (or screen working area when unset). Test Item includes an image preview. Responses are limited to 10 MB and individual images to 20 million pixels. Failed downloads or decoding retain the last successful result under the existing refresh policy.
+
+The macOS Swift implementation and build script are unchanged. Configuration remains shared, but this change has been validated on Windows only; a Mac build and device test are still required. `tests/template-cases.json` is shared by the native and managed Windows tests; macOS does not yet run those fixtures. HTTP redirects are bounded to five hops, HTTPS downgrades are refused, and custom request headers are not forwarded across origins.
+
+Native numeric formatting covers common decimal patterns and standard formats exercised by the shared fixtures; it does not implement the entire .NET custom numeric format language. Local HTTP text smoke testing measured approximately 2.96 MiB private working set, 3.87 MiB private commit, and 20.52 MiB total working set. These are distinct metrics; real APIs, TLS, and larger images can increase usage.

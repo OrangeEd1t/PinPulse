@@ -1,0 +1,386 @@
+#include "Core.h"
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <algorithm>
+#include <condition_variable>
+#include <thread>
+#include <stdexcept>
+
+using namespace pinpulse;
+namespace {
+constexpr UINT DataReady = WM_APP + 1, TrayEvent = WM_APP + 2;
+constexpr UINT RefreshTimer = 1, PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4;
+constexpr UINT Toggle = 101, Refresh = 102, Settings = 103, Folder = 104, Exit = 105, Reload = 106;
+std::wstring ExePath() {
+    std::wstring path(32768, L'\0'); DWORD count = GetModuleFileNameW(nullptr, &path[0], static_cast<DWORD>(path.size()));
+    if (!count || count >= path.size()) throw std::runtime_error("Cannot locate executable");
+    path.resize(count); return path;
+}
+COLORREF ParseColor(const std::string& value, COLORREF fallback) {
+    if (value.size() != 7 || value[0] != '#') return fallback;
+    try {
+        size_t n; unsigned long color = std::stoul(value.substr(1), &n, 16);
+        return n == 6 ? RGB((color >> 16) & 255,(color >> 8) & 255,color & 255) : fallback;
+    } catch (...) { return fallback; }
+}
+Gdiplus::Color Color(COLORREF color) { return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color)); }
+void Log(const std::wstring& directory, const std::string& message) {
+    HANDLE file = CreateFileW((directory + L"\\crash.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        SYSTEMTIME now; GetLocalTime(&now); char stamp[64];
+        std::snprintf(stamp,sizeof(stamp),"%04d-%02d-%02d %02d:%02d:%02d ",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond);
+        std::string line = stamp + message + "\r\n"; DWORD written;
+        WriteFile(file,line.data(),static_cast<DWORD>(line.size()),&written,nullptr); CloseHandle(file);
+    }
+}
+void SyncStartup(bool enabled, const std::wstring& executable) {
+    wchar_t startup[MAX_PATH];
+    if (FAILED(SHGetFolderPathW(nullptr,CSIDL_STARTUP,nullptr,SHGFP_TYPE_CURRENT,startup))) throw std::runtime_error("Startup folder unavailable");
+    std::wstring link = std::wstring(startup) + L"\\PinPulse.lnk";
+    if (!enabled) { if (!DeleteFileW(link.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) throw std::runtime_error("Cannot remove startup shortcut"); return; }
+    IShellLinkW* shortcut = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_IShellLinkW,reinterpret_cast<void**>(&shortcut)))) throw std::runtime_error("Cannot create startup shortcut");
+    auto result = shortcut->SetPath(executable.c_str());
+    std::wstring directory = executable.substr(0,executable.find_last_of(L"\\/"));
+    if (SUCCEEDED(result)) result = shortcut->SetWorkingDirectory(directory.c_str());
+    IPersistFile* file = nullptr;
+    if (SUCCEEDED(result)) result = shortcut->QueryInterface(IID_IPersistFile,reinterpret_cast<void**>(&file));
+    if (SUCCEEDED(result)) { result = file->Save(link.c_str(),TRUE); file->Release(); }
+    shortcut->Release(); if (FAILED(result)) throw std::runtime_error("Cannot save startup shortcut");
+}
+struct Update {
+    unsigned generation;
+    Content content;
+    bool error = false;
+    std::string detail;
+};
+
+class App {
+    std::wstring executable_, directory_, configPath_;
+    Json config_;
+    HWND window_ = nullptr;
+    HICON icon_ = nullptr;
+    NOTIFYICONDATAW tray_{};
+    bool trayVisible_ = false, hidden_ = false, smoke_ = false, stopping_ = false;
+    unsigned generation_ = 1;
+    Content content_;
+    bool error_ = false;
+    HANDLE settingsProcess_ = nullptr;
+    UINT taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+    UINT configChanged_ = RegisterWindowMessageW(L"PinPulse.ConfigChanged");
+    // Worker alone owns HTTP and the item cache. Only value snapshots cross threads.
+    MonitorService service_;
+    std::thread worker_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool workerStopping_ = false, pending_ = false;
+    Json requestedConfig_;
+    unsigned requestedGeneration_ = 0;
+
+    bool Chinese() const { return String(config_,"language","zh-CN").rfind("en",0) != 0; }
+    const wchar_t* Text(const wchar_t* chinese, const wchar_t* english) const { return Chinese() ? chinese : english; }
+    int WidthLimit() const {
+        int legacy = Int(config_,"windowFixedWidth",Int(config_,"taskbarFixedWidth",0,0,4000),0,4000);
+        return legacy ? std::max(80,legacy) : Int(config_,"windowMaxWidth",Int(config_,"taskbarMaxWidth",0,0,4000),0,4000);
+    }
+    float DpiScale() const {
+        using GetDpi = UINT(WINAPI*)(HWND);
+        static auto getDpi = reinterpret_cast<GetDpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+        return getDpi && window_ ? getDpi(window_) / 96.0f : 1.0f;
+    }
+    void StartWorker() {
+        worker_ = std::thread([this] {
+            CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            for (;;) {
+                Json snapshot; unsigned generation;
+                {
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    wake_.wait(lock,[this]{ return workerStopping_ || pending_; });
+                    if (workerStopping_) break;
+                    snapshot = std::move(requestedConfig_); generation = requestedGeneration_; pending_ = false;
+                }
+                auto update = std::make_unique<Update>(); update->generation = generation;
+                try { update->content = service_.Fetch(snapshot); }
+                catch (const std::exception& ex) { update->error = true; update->detail = ex.what(); }
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (workerStopping_) break;
+                }
+                if (PostMessageW(window_,DataReady,0,reinterpret_cast<LPARAM>(update.get()))) update.release();
+            }
+            CoUninitialize();
+        });
+    }
+    void StopWorker() {
+        { std::lock_guard<std::mutex> lock(mutex_); workerStopping_ = true; }
+        wake_.notify_one(); service_.Stop();
+        if (worker_.joinable()) worker_.join();
+        MSG message;
+        while (PeekMessageW(&message,window_,DataReady,DataReady,PM_REMOVE)) delete reinterpret_cast<Update*>(message.lParam);
+    }
+    void RequestRefresh() {
+        { std::lock_guard<std::mutex> lock(mutex_); requestedConfig_ = config_; requestedGeneration_ = generation_; pending_ = true; }
+        wake_.notify_one();
+    }
+    void AddTrayIcon() {
+        tray_.cbSize = sizeof(tray_); tray_.hWnd = window_; tray_.uID = 1;
+        tray_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; tray_.uCallbackMessage = TrayEvent; tray_.hIcon = icon_;
+        wcscpy_s(tray_.szTip,L"PinPulse");
+        trayVisible_ = Shell_NotifyIconW(NIM_ADD,&tray_) != FALSE;
+    }
+    void SetTooltip(const std::string& text) {
+        std::wstring tip = L"PinPulse - " + Wide(text); if (tip.size() >= 127) tip.resize(126);
+        if (!tip.empty() && tip.back() >= 0xd800 && tip.back() <= 0xdbff) tip.pop_back();
+        wcsncpy_s(tray_.szTip,tip.c_str(),_TRUNCATE); tray_.uFlags = NIF_TIP;
+        if (trayVisible_) Shell_NotifyIconW(NIM_MODIFY,&tray_);
+    }
+    void Accept(Update& update) {
+        if (update.generation != generation_) return;
+        if (update.error) {
+            Content error; error.text = Chinese() ? u8"接口错误" : "API error";
+            SetContent(std::move(error),true); SetTooltip(update.detail);
+        } else { SetContent(std::move(update.content),false); SetTooltip(content_.text); }
+    }
+    void SetContent(Content content, bool error) {
+        if (content.text == content_.text && content.images == content_.images && error == error_) return;
+        content_ = std::move(content); error_ = error; Render();
+    }
+    void ReloadConfig() {
+        try {
+            Json next = LoadConfig(configPath_);
+            config_ = std::move(next); ++generation_;
+            SetTimer(window_,RefreshTimer,PollSeconds(config_) * 1000,nullptr);
+            Render(); RequestRefresh();
+        } catch (const std::exception& ex) {
+            MessageBoxW(window_,Wide(ex.what()).c_str(),L"PinPulse",MB_OK | MB_ICONWARNING);
+        }
+    }
+    void SavePosition() {
+        if (smoke_ || settingsProcess_) return;
+        RECT bounds; if (!GetWindowRect(window_,&bounds)) return;
+        try {
+            // Re-read to preserve edits made by the settings helper or a text editor.
+            Json latest = LoadConfig(configPath_); latest["windowLeft"] = bounds.left; latest["windowTop"] = bounds.top;
+            SaveConfig(configPath_,latest); config_["windowLeft"] = bounds.left; config_["windowTop"] = bounds.top;
+        } catch (const std::exception& ex) { Log(directory_,std::string("Save position: ") + ex.what()); }
+    }
+    void OpenSettings() {
+        if (settingsProcess_) return;
+        std::wstring helper = executable_.substr(0,executable_.find_last_of(L"\\/")) + L"\\PinPulse.Settings.exe";
+        std::wstring command = L"\"" + helper + L"\" --settings --config-dir \"" + directory_ + L"\" --owner-window " + std::to_wstring(reinterpret_cast<UINT_PTR>(window_));
+        STARTUPINFOW startup{}; startup.cb = sizeof(startup); PROCESS_INFORMATION process{};
+        if (!CreateProcessW(helper.c_str(),&command[0],nullptr,nullptr,FALSE,0,nullptr,directory_.c_str(),&startup,&process)) {
+            MessageBoxW(window_,Text(L"找不到设置程序，请将 PinPulse.Settings.exe 放在主程序旁。",L"Place PinPulse.Settings.exe beside PinPulse.exe."),L"PinPulse",MB_OK | MB_ICONWARNING); return;
+        }
+        CloseHandle(process.hThread); settingsProcess_ = process.hProcess;
+        SetWindowPos(window_,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetTimer(window_,SettingsTimer,500,nullptr);
+    }
+    void CheckSettings() {
+        if (!settingsProcess_ || WaitForSingleObject(settingsProcess_,0) != WAIT_OBJECT_0) return;
+        CloseHandle(settingsProcess_); settingsProcess_ = nullptr; KillTimer(window_,SettingsTimer);
+        ReloadConfig();
+        if (!hidden_) SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    void Menu() {
+        HMENU menu = CreatePopupMenu();
+        AppendMenuW(menu,MF_STRING,Toggle,Text(L"显示／隐藏",L"Show / hide"));
+        AppendMenuW(menu,MF_STRING,Refresh,Text(L"立即刷新",L"Refresh now"));
+        AppendMenuW(menu,MF_STRING,Settings,Text(L"设置…",L"Settings..."));
+        AppendMenuW(menu,MF_STRING,Reload,Text(L"重新加载配置",L"Reload configuration"));
+        AppendMenuW(menu,MF_STRING,Folder,Text(L"打开配置目录",L"Open configuration folder"));
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(menu,MF_STRING,Exit,Text(L"退出",L"Exit"));
+        POINT point; GetCursorPos(&point); SetForegroundWindow(window_);
+        UINT action = TrackPopupMenu(menu,TPM_RETURNCMD | TPM_RIGHTBUTTON,point.x,point.y,0,window_,nullptr);
+        DestroyMenu(menu); PostMessageW(window_,WM_NULL,0,0);
+        switch (action) {
+        case Toggle: hidden_ = !hidden_; ShowWindow(window_,hidden_ ? SW_HIDE : SW_SHOWNOACTIVATE); break;
+        case Refresh: RequestRefresh(); break;
+        case Settings: OpenSettings(); break;
+        case Reload: ReloadConfig(); break;
+        case Folder: ShellExecuteW(window_,L"open",directory_.c_str(),nullptr,nullptr,SW_SHOWNORMAL); break;
+        case Exit: PostMessageW(window_,WM_CLOSE,0,0); break;
+        }
+    }
+    void Render() {
+        if (!window_) return;
+        using namespace Gdiplus;
+        float dpi = DpiScale(), padX = 10 * dpi, padY = 4 * dpi;
+        int maxWidth = WidthLimit(), maxHeight = Int(config_,"windowMaxHeight",0,0,4000);
+        bool wrap = Bool(config_,"windowTextWrap",Bool(config_,"taskbarTextWrap",true));
+        std::wstring familyName = Wide(String(config_,"windowFontFamily",String(config_,"taskbarFontFamily","Microsoft YaHei UI")));
+        FontFamily family(familyName.c_str());
+        int points = Int(config_,"windowFontSize",Int(config_,"taskbarFontSize",10,6,36),6,36);
+        bool bold = Bool(config_,"windowFontBold",Bool(config_,"taskbarFontBold",false));
+        Font font(family.GetLastStatus() == Ok ? &family : FontFamily::GenericSansSerif(),points * dpi * 96 / 72.0f,bold ? FontStyleBold : FontStyleRegular,UnitPixel);
+        StringFormat format(StringFormat::GenericTypographic());
+        format.SetAlignment(StringAlignmentCenter); format.SetLineAlignment(StringAlignmentCenter);
+        format.SetTrimming(wrap ? StringTrimmingNone : StringTrimmingEllipsisCharacter);
+        format.SetFormatFlags(wrap ? 0 : StringFormatFlagsNoWrap);
+        std::wstring text = Wide(content_.text);
+        Bitmap measure(1,1,PixelFormat32bppPARGB); Graphics measuring(&measure); measuring.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        RectF textBounds; StringFormat single(&format); single.SetFormatFlags(StringFormatFlagsNoWrap);
+        measuring.MeasureString(text.c_str(),static_cast<int>(text.size()),&font,PointF(0,0),&single,&textBounds);
+        int width = std::max(static_cast<int>(80*dpi),static_cast<int>(std::ceil(textBounds.Width + padX*2 + 8*dpi)));
+        if (maxWidth > 0) width = std::min(width,std::max(80,maxWidth));
+        if (wrap) measuring.MeasureString(text.c_str(),static_cast<int>(text.size()),&font,RectF(0,0,std::max(1.0f,width-padX*2),10000),&format,&textBounds);
+        float textHeight = text.empty() ? 0 : std::ceil(textBounds.Height);
+        MONITORINFO monitor{sizeof(monitor)}; GetMonitorInfoW(MonitorFromWindow(window_,MONITOR_DEFAULTTONEAREST),&monitor);
+        float imageWidth = 0, imageHeight = 0;
+        for (const auto& image : content_.images) { imageWidth = std::max(imageWidth,static_cast<float>(image->bitmap->GetWidth())); imageHeight += image->bitmap->GetHeight(); }
+        float scale = 1;
+        int safeWidth = maxWidth > 0 ? maxWidth : monitor.rcWork.right-monitor.rcWork.left;
+        int safeHeight = maxHeight > 0 ? maxHeight : monitor.rcWork.bottom-monitor.rcWork.top;
+        if (imageWidth > 0 && imageHeight > 0) {
+            scale = std::max(0.001f,std::min({1.0f,std::max(1.0f,safeWidth-padX*2)/imageWidth,std::max(1.0f,safeHeight-padY*2-textHeight-4*dpi)/imageHeight}));
+            width = std::min(safeWidth,std::max(width,static_cast<int>(std::ceil(imageWidth*scale+padX*2))));
+        }
+        int height = std::max(static_cast<int>(28*dpi),static_cast<int>(std::ceil(textHeight+imageHeight*scale+padY*2+4*dpi)));
+        if (maxHeight > 0) height = std::min(height,maxHeight);
+        // Bound transient supersampling buffers for unusually long API output.
+        width = std::clamp(width,1,std::max(4000,static_cast<int>(monitor.rcWork.right-monitor.rcWork.left)));
+        height = std::clamp(height,1,std::max(4000,static_cast<int>(monitor.rcWork.bottom-monitor.rcWork.top)));
+        // Supersampling benefits text. Image-only content already uses bicubic interpolation.
+        int renderScale = !text.empty() && static_cast<uint64_t>(width)*height <= 2000000 ? 3 : 1;
+        Bitmap high(width*renderScale,height*renderScale,PixelFormat32bppPARGB);
+        if (high.GetLastStatus() != Ok) throw std::runtime_error("Cannot allocate drawing surface");
+        {
+            Graphics graphics(&high); graphics.Clear(Gdiplus::Color(0,0,0,0)); graphics.ScaleTransform(static_cast<float>(renderScale),static_cast<float>(renderScale));
+            graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit); graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            graphics.SetSmoothingMode(SmoothingModeHighQuality); graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+            if (!Bool(config_,"windowBackgroundTransparent",true)) {
+                SolidBrush background(Color(ParseColor(String(config_,"windowBackgroundColor","#FFFFFF"),RGB(255,255,255)))); graphics.FillRectangle(&background,0,0,width,height);
+            }
+            SolidBrush brush(Color(error_ ? RGB(190,30,30) : ParseColor(String(config_,"windowFontColor","#000000"),RGB(0,0,0))));
+            if (wrap && maxHeight > 0) format.SetLineAlignment(StringAlignmentNear);
+            if (!text.empty()) graphics.DrawString(text.c_str(),static_cast<int>(text.size()),&font,RectF(padX,padY,std::max(1.0f,width-padX*2),content_.images.empty() ? height-padY*2 : textHeight),&format,&brush);
+            float y = padY+textHeight;
+            for (const auto& image : content_.images) {
+                float w = image->bitmap->GetWidth()*scale, h = image->bitmap->GetHeight()*scale;
+                graphics.DrawImage(image->bitmap.get(),RectF((width-w)/2,y,w,h)); y += h;
+            }
+        }
+        HDC screen = GetDC(nullptr); if (!screen) throw std::runtime_error("GetDC failed");
+        HDC memory = CreateCompatibleDC(screen);
+        BITMAPINFO info{}; info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); info.bmiHeader.biWidth = width; info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32; info.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr; HBITMAP dib = CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+        HGDIOBJ previous = nullptr;
+        if (memory && dib) {
+            Bitmap output(width,height,width*4,PixelFormat32bppPARGB,static_cast<BYTE*>(pixels));
+            {
+                Graphics graphics(&output); graphics.SetCompositingMode(CompositingModeSourceCopy);
+                graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic); graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+                graphics.DrawImage(&high,Rect(0,0,width,height));
+            }
+            previous = SelectObject(memory,dib);
+            RECT current; GetWindowRect(window_,&current); POINT position{current.left,current.top}, source{}; SIZE size{width,height};
+            BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+            if (!UpdateLayeredWindow(window_,screen,&position,&size,memory,&source,0,&blend,ULW_ALPHA)) Log(directory_,"UpdateLayeredWindow failed");
+        }
+        if (previous) SelectObject(memory,previous);
+        if (dib) DeleteObject(dib); if (memory) DeleteDC(memory); ReleaseDC(nullptr,screen);
+    }
+    LRESULT Message(UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == taskbarCreated_) { AddTrayIcon(); return 0; }
+        if (message == configChanged_) { ReloadConfig(); return 0; }
+        switch (message) {
+        case DataReady: { std::unique_ptr<Update> update(reinterpret_cast<Update*>(lparam)); Accept(*update); return 0; }
+        case TrayEvent:
+            if (lparam == WM_RBUTTONUP) Menu();
+            else if (lparam == WM_LBUTTONDBLCLK) OpenSettings();
+            return 0;
+        case WM_NCHITTEST: return HTCAPTION;
+        case WM_NCLBUTTONDBLCLK: return 0;
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_CONTEXTMENU: Menu(); return 0;
+        case WM_DPICHANGED: {
+            auto rect = reinterpret_cast<RECT*>(lparam);
+            SetWindowPos(window_,nullptr,rect->left,rect->top,0,0,SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); Render(); return 0;
+        }
+        case WM_EXITSIZEMOVE: SavePosition(); return 0;
+        case WM_MOVE: if (!smoke_) SetTimer(window_,PositionTimer,500,nullptr); return 0;
+        case WM_TIMER:
+            if (wparam == RefreshTimer) RequestRefresh();
+            else if (wparam == PositionTimer) { KillTimer(window_,PositionTimer); SavePosition(); }
+            else if (wparam == SettingsTimer) CheckSettings();
+            else if (wparam == SmokeTimer) PostMessageW(window_,WM_CLOSE,0,0);
+            return 0;
+        case WM_CLOSE:
+            if (!stopping_) { stopping_ = true; StopWorker(); DestroyWindow(window_); }
+            return 0;
+        case WM_DESTROY:
+            if (trayVisible_) { Shell_NotifyIconW(NIM_DELETE,&tray_); trayVisible_ = false; }
+            PostQuitMessage(0); return 0;
+        }
+        return DefWindowProcW(window_,message,wparam,lparam);
+    }
+    static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wparam,LPARAM lparam) {
+        App* app = reinterpret_cast<App*>(GetWindowLongPtrW(window,GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            app = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams); app->window_ = window;
+            SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(app));
+        }
+        if (!app) return DefWindowProcW(window,message,wparam,lparam);
+        try { return app->Message(message,wparam,lparam); }
+        catch (const std::exception& ex) { Log(app->directory_,ex.what()); return 0; }
+    }
+public:
+    App(std::wstring directory, bool smoke) : executable_(ExePath()), directory_(std::move(directory)), configPath_(directory_+L"\\config.json"), smoke_(smoke) {
+        config_ = LoadConfig(configPath_);
+    }
+    ~App() {
+        if (worker_.joinable()) StopWorker();
+        if (trayVisible_) Shell_NotifyIconW(NIM_DELETE,&tray_);
+        if (settingsProcess_) CloseHandle(settingsProcess_);
+        if (icon_) DestroyIcon(icon_);
+    }
+    int Run(HINSTANCE instance) {
+        WNDCLASSEXW type{}; type.cbSize = sizeof(type); type.hInstance = instance; type.lpfnWndProc = WindowProc;
+        type.lpszClassName = L"PinPulseNativeWindow"; type.hCursor = LoadCursorW(nullptr,IDC_ARROW);
+        icon_ = static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(1),IMAGE_ICON,0,0,LR_DEFAULTSIZE));
+        if (!icon_) icon_ = CopyIcon(LoadIconW(nullptr,IDI_APPLICATION)); type.hIcon = icon_;
+        if (!RegisterClassExW(&type)) throw std::runtime_error("Cannot register window");
+        int x = Int(config_,"windowLeft",GetSystemMetrics(SM_CXSCREEN)/2,-32000,32000), y = Int(config_,"windowTop",GetSystemMetrics(SM_CYSCREEN)/2,-32000,32000);
+        RECT position{x,y,x+80,y+28};
+        if (!MonitorFromRect(&position,MONITOR_DEFAULTTONULL)) { x = GetSystemMetrics(SM_CXSCREEN)/2; y = GetSystemMetrics(SM_CYSCREEN)/2; }
+        window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,type.lpszClassName,L"PinPulse",WS_POPUP,x,y,320,34,nullptr,nullptr,instance,this);
+        if (!window_) throw std::runtime_error("Cannot create window");
+        content_.text = "BTC --   ETH --"; Render(); AddTrayIcon(); ShowWindow(window_,SW_SHOWNOACTIVATE);
+        if (!smoke_) { try { SyncStartup(Bool(config_,"startWithWindows",false),executable_); } catch (const std::exception& ex) { Log(directory_,ex.what()); } }
+        StartWorker(); RequestRefresh(); SetTimer(window_,RefreshTimer,PollSeconds(config_)*1000,nullptr);
+        if (smoke_) SetTimer(window_,SmokeTimer,6000,nullptr);
+        MSG message; int result;
+        while ((result = GetMessageW(&message,nullptr,0,0)) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
+        return result == -1 ? 1 : static_cast<int>(message.wParam);
+    }
+};
+}
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
+    using SetDpi = BOOL(WINAPI*)(HANDLE);
+    auto setDpi = reinterpret_cast<SetDpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDpiAwarenessContext"));
+    if (setDpi) setDpi(reinterpret_cast<HANDLE>(-4)); else SetProcessDPIAware();
+    HRESULT com = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    Gdiplus::GdiplusStartupInput input; ULONG_PTR gdiplus = 0;
+    if (Gdiplus::GdiplusStartup(&gdiplus,&input,nullptr) != Gdiplus::Ok) return 1;
+    int exitCode = 0; HANDLE mutex = nullptr;
+    try {
+        std::wstring executable = ExePath(), directory = executable.substr(0,executable.find_last_of(L"\\/"));
+        int argc; LPWSTR* args = CommandLineToArgvW(GetCommandLineW(),&argc); bool smoke = false;
+        for (int i = 1; args && i < argc; ++i) {
+            if (std::wstring(args[i]) == L"--config-dir" && i + 1 < argc) directory = args[++i];
+            else if (std::wstring(args[i]) == L"--smoke-test") smoke = true;
+        }
+        if (args) LocalFree(args);
+        if (!smoke) {
+            mutex = CreateMutexW(nullptr,TRUE,L"Local\\PinPulseTaskbarWindowV2");
+            if (!mutex) throw std::runtime_error("Cannot create single-instance mutex");
+            if (GetLastError() == ERROR_ALREADY_EXISTS) { MessageBoxW(nullptr,L"PinPulse is already running. Check the system tray.",L"PinPulse",MB_OK | MB_ICONINFORMATION); CloseHandle(mutex); mutex = nullptr; }
+            else { App app(directory,smoke); exitCode = app.Run(instance); }
+        } else { App app(directory,smoke); exitCode = app.Run(instance); }
+    } catch (const std::exception& ex) { MessageBoxW(nullptr,Wide(ex.what()).c_str(),L"PinPulse",MB_OK | MB_ICONERROR); exitCode = 1; }
+    if (mutex) CloseHandle(mutex);
+    Gdiplus::GdiplusShutdown(gdiplus); if (SUCCEEDED(com)) CoUninitialize(); return exitCode;
+}

@@ -98,6 +98,8 @@ namespace PinPulse
         public AppConfig Config;
         public event EventHandler Saved;
 
+        private readonly List<Font> ownedFonts = new List<Font>();
+
         public SettingsForm(AppConfig config)
         {
             Config = config;
@@ -111,15 +113,15 @@ namespace PinPulse
             MinimizeBox = false;
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(1020, 690);
-            Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            Font = OwnFont(new Font("Segoe UI", 9F, FontStyle.Regular));
             BackColor = Color.FromArgb(245, 247, 251);
             ForeColor = Color.FromArgb(35, 45, 62);
             Label brand = AddLabel(this, "PinPulse", 20, 22, 112);
-            brand.Font = new Font(Font.FontFamily, 15F, FontStyle.Bold);
+            brand.Font = OwnFont(new Font(Font.FontFamily, 15F, FontStyle.Bold));
             brand.Height = 32;
             brand.ForeColor = Color.FromArgb(37, 99, 235);
             pageTitle = AddLabel(this, "", 150, 18, 780);
-            pageTitle.Font = new Font(Font.FontFamily, 16F, FontStyle.Bold);
+            pageTitle.Font = OwnFont(new Font(Font.FontFamily, 16F, FontStyle.Bold));
             pageTitle.Height = 30;
             pageDescription = AddHint(this, "", 150, 52, 830);
             pageDescription.Height = 24;
@@ -340,7 +342,7 @@ namespace PinPulse
             itemPreviewPictureBox.SizeMode = PictureBoxSizeMode.Zoom;
             itemPreviewPictureBox.Visible = false;
             itemPreviewGroupBox.Controls.Add(itemPreviewPictureBox);
-            FormClosed += delegate { ClearImagePreview(); };
+
 
             ReloadItemList(editingItems.Count > 0 ? 0 : -1);
             SetEditorEnabled(editingItems.Count > 0);
@@ -713,6 +715,28 @@ namespace PinPulse
                     Program.LogException(ex, "Item test callback could not reach settings UI");
                 }
             });
+        }
+
+        private Font OwnFont(Font font)
+        {
+            ownedFonts.Add(font);
+            return font;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && itemPreviewPictureBox != null)
+            {
+                Image image = itemPreviewPictureBox.Image;
+                itemPreviewPictureBox.Image = null;
+                if (image != null) image.Dispose();
+            }
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                foreach (Font font in ownedFonts) font.Dispose();
+                ownedFonts.Clear();
+            }
         }
 
         private void ClearImagePreview()

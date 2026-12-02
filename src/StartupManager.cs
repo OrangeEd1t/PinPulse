@@ -40,6 +40,10 @@ namespace PinPulse
                 path = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
             }
 
+            // The settings helper edits startup preferences for the native monitor.
+            if (String.Equals(Path.GetFileName(path), "PinPulse.Settings.exe", StringComparison.OrdinalIgnoreCase))
+                return Path.Combine(Path.GetDirectoryName(path), "PinPulse.exe");
+
             return path;
         }
 

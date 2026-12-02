@@ -1,0 +1,257 @@
+"""Local-only HTTP fixtures and process smoke checks. No third-party Python packages."""
+import base64
+import ctypes
+import http.server
+import json
+import shutil
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "bin" / "tests" / ("runtime-" + uuid.uuid4().hex)
+RUNTIME.mkdir(parents=True)
+
+
+def png():
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + b"\x30\x70\xb0" * 16) * 16)) + chunk(b"IEND", b""))
+
+
+class Fixtures(http.server.BaseHTTPRequestHandler):
+    flaky_count = 0
+    image_header = ""
+    reload_count = 0
+
+    def log_message(self, *args):
+        pass
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # Expected when testing cancellation and oversized responses.
+
+    def send(self, status=200, content=None, kind="application/json", headers=None):
+        data = json.dumps(content, ensure_ascii=False).encode() if not isinstance(content, bytes) else content
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+    def do_GET(self):
+        if self.path == "/json":
+            self.send(content={"value": 12.345})
+        elif self.path == "/utf16":
+            self.send(content='{"value":12.345}'.encode("utf-16"))
+        elif self.path == "/reloaded":
+            Fixtures.reload_count += 1
+            self.send(content={"value": 99})
+        elif self.path == "/echo":
+            self.send(content={"body": self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode(),
+                               "header": self.headers.get("X-Test", ""), "contentType": self.headers.get("Content-Type", "")})
+        elif self.path == "/redirect":
+            self.send(302, headers={"Location": "/json"})
+        elif self.path == "/cross-origin":
+            self.send(302, headers={"Location": f"http://localhost:{self.server.server_port}/echo"})
+        elif self.path == "/large":
+            self.send_response(200)
+            self.send_header("Content-Length", str(11 * 1024 * 1024))
+            self.end_headers()
+        elif self.path in ("/bounded", "/stream-large"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.end_headers()
+            try:
+                for _ in range(1280 if self.path == "/bounded" else 1281):
+                    self.wfile.write(b"x" * 8192)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+        elif self.path == "/flaky":
+            Fixtures.flaky_count += 1
+            self.send(200 if Fixtures.flaky_count == 1 else 503, {"value": 42})
+        elif self.path == "/image":
+            Fixtures.image_header = self.headers.get("X-Test", "")
+            self.send(content=png(), kind="image/png")
+        elif self.path == "/image-header":
+            self.send(content={"header": Fixtures.image_header})
+        elif self.path == "/markdown":
+            self.send(content={"text": "Logo ![logo](/image)"})
+        elif self.path == "/data-image":
+            self.send(content={"text": "![logo](data:image/png;base64," + base64.b64encode(png()).decode() + ")"})
+        elif self.path == "/invalid-image":
+            self.send(content=b"invalid", kind="image/png")
+        elif self.path == "/slow":
+            time.sleep(5)
+            self.send(content={"value": 1})
+        else:
+            self.send(404, {"error": "missing"})
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_GET
+
+
+def memory(process_id):
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [
+            (name, ctypes.c_size_t) for name in ("peak", "working", "peakPool", "pool", "peakNonPaged", "nonPaged", "pagefile", "peakPagefile", "private")]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+    psapi.QueryWorkingSet.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+    handle = kernel.OpenProcess(0x410, False, process_id)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        result = {"workingSetMiB": round(counters.working / 1048576, 2), "privateCommitMiB": round(counters.private / 1048576, 2)}
+        entries = (ctypes.c_size_t * 100001)()
+        if psapi.QueryWorkingSet(handle, ctypes.byref(entries), ctypes.sizeof(entries)):
+            private_pages = sum(1 for flags in entries[1:entries[0] + 1] if not (flags & (1 << 8)))
+            result["privateWorkingSetMiB"] = round(private_pages * 4096 / 1048576, 2)
+        return result
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def find_window(process_id, class_name=None):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
+    user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    user.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    user.EnumWindows.argtypes = [callback_type, ctypes.c_ssize_t]
+    found = []
+
+    @callback_type
+    def visit(window, _):
+        pid = ctypes.c_ulong()
+        user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        if pid.value == process_id:
+            name = ctypes.create_unicode_buffer(256)
+            user.GetClassNameW(window, name, 256)
+            title = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(window, title, 256)
+            if (class_name is None and name.value.startswith("WindowsForms10.Window") and "PinPulse" in title.value and user.IsWindowVisible(window)) or name.value == class_name:
+                found.append(window)
+        return 1
+
+    user.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
+def post(window, message):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    if not user.PostMessageW(window, message, 0, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def smoke(executable, base):
+    config = {"language": "zh-CN", "refreshSeconds": 1, "displayTemplate": "{items}", "windowMaxWidth": 320,
+              "windowMaxHeight": 240, "startWithWindows": False,
+              "items": [{"id": "json", "url": base + "/json", "template": "Value ${$.value:0.00}"}]}
+    for label, items in (("text", config["items"]), ("image", [{"id": "image", "url": base + "/image"}])):
+        config["items"] = items
+        (RUNTIME / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 0
+        process = subprocess.Popen([str(executable), "--config-dir", str(RUNTIME), "--smoke-test"], startupinfo=startup)
+        try:
+            time.sleep(2)
+            if process.poll() is not None:
+                raise RuntimeError("Native monitor exited before smoke check")
+            print("Native " + label + " process: " + json.dumps(memory(process.pid)), flush=True)
+            # Ensure the resident executable hasn't loaded the .NET runtime.
+            command = f"(Get-Process -Id {process.pid}).Modules.ModuleName | Where-Object {{ $_ -match '^(clr|coreclr|mscoree)\\.dll$' }}"
+            modules = subprocess.check_output(["powershell", "-NoProfile", "-Command", command], text=True).strip()
+            if modules:
+                raise RuntimeError("Unexpected .NET runtime in resident process: " + modules)
+            window = find_window(process.pid, "PinPulseNativeWindow")
+            if not window:
+                raise RuntimeError("Native floating window missing")
+            if label == "text":
+                config["items"][0]["url"] = base + "/reloaded"
+                (RUNTIME / "config.json").write_text(json.dumps(config), encoding="utf-8")
+                user = ctypes.WinDLL("user32", use_last_error=True)
+                user.RegisterWindowMessageW.argtypes = [ctypes.c_wchar_p]
+                post(window, user.RegisterWindowMessageW("PinPulse.ConfigChanged"))
+                deadline = time.monotonic() + 2
+                while not Fixtures.reload_count and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not Fixtures.reload_count:
+                    raise RuntimeError("Live configuration reload failed")
+            if process.wait(timeout=15) != 0:
+                raise RuntimeError("Native smoke process failed")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
+    if (RUNTIME / "crash.log").exists():
+        raise RuntimeError((RUNTIME / "crash.log").read_text(encoding="utf-8"))
+    print("Passed native window/tray startup, refresh, clean exit, and no-CLR smoke checks.", flush=True)
+    helper = executable.with_name("PinPulse.Settings.exe")
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 4
+    process = subprocess.Popen([str(helper), "--settings", "--config-dir", str(RUNTIME)], startupinfo=startup)
+    try:
+        deadline = time.monotonic() + 10
+        window = None
+        while process.poll() is None and time.monotonic() < deadline:
+            window = find_window(process.pid)
+            if window:
+                break
+            time.sleep(0.1)
+        if not window:
+            raise RuntimeError("Settings helper window missing")
+        time.sleep(0.3)  # Let the constructor finish and the modal loop start.
+        post(window, 0x10)  # WM_CLOSE; exercise cancel without modifying startup preferences.
+        if process.wait(timeout=10) != 0:
+            raise RuntimeError("Settings helper exit failed")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+    print("Passed settings helper launch and exit check.", flush=True)
+
+
+def main():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixtures)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        subprocess.run([sys.argv[1], str(ROOT / "tests" / "template-cases.json"), str(RUNTIME), base], check=True, timeout=60)
+        smoke(Path(sys.argv[2]), base)
+        # Keep failed runs for diagnosis; successful runs should leave no runtime files.
+        if RUNTIME.resolve().parent != (ROOT / "bin" / "tests").resolve():
+            raise RuntimeError("Unexpected runtime directory")
+        shutil.rmtree(RUNTIME)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

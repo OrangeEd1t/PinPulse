@@ -9,9 +9,34 @@ namespace PinPulse
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             EnableDpiAwareness();
+
+            if (args.Length > 0 && args[0] == "--settings")
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                string configDir = AppDomain.CurrentDomain.BaseDirectory;
+                IntPtr ownerWindow = IntPtr.Zero;
+                for (int i = 1; i + 1 < args.Length; i++)
+                {
+                    if (args[i] == "--config-dir") configDir = Path.GetFullPath(args[++i]);
+                    else if (args[i] == "--owner-window") ownerWindow = new IntPtr(Int64.Parse(args[++i]));
+                }
+                AppConfig settingsConfig = AppConfig.Load(configDir);
+                using (SettingsForm settings = new SettingsForm(settingsConfig))
+                {
+                    settings.Saved += delegate
+                    {
+                        settingsConfig.Save(configDir);
+                        if (ownerWindow != IntPtr.Zero)
+                            PostMessage(ownerWindow, RegisterWindowMessage("PinPulse.ConfigChanged"), IntPtr.Zero, IntPtr.Zero);
+                    };
+                    settings.ShowDialog();
+                }
+                return;
+            }
 
             bool created;
             using (Mutex mutex = new Mutex(true, "Local\\PinPulseTaskbarWindowV2", out created))
@@ -100,6 +125,12 @@ namespace PinPulse
         }
 
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string name);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
