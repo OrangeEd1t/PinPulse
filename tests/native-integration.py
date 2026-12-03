@@ -167,6 +167,12 @@ def post(window, message):
 
 
 def smoke(executable, base):
+    for binary in (executable, executable.with_name("PinPulse.Settings.exe")):
+        image = binary.read_bytes()
+        pe_offset = struct.unpack_from("<I", image, 0x3C)[0]
+        subsystem = struct.unpack_from("<H", image, pe_offset + 24 + 68)[0]
+        if subsystem != 2:  # IMAGE_SUBSYSTEM_WINDOWS_GUI
+            raise RuntimeError(f"{binary.name} must use the GUI subsystem to avoid a console window")
     config = {"language": "zh-CN", "refreshSeconds": 1, "displayTemplate": "{items}", "windowMaxWidth": 320,
               "windowMaxHeight": 240, "startWithWindows": False,
               "items": [{"id": "json", "url": base + "/json", "template": "Value ${$.value:0.00}"}]}
