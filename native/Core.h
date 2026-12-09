@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <functional>
 #include "vendor/json.hpp"
 
 namespace pinpulse {
@@ -31,6 +32,37 @@ bool Bool(const Json& object, const char* name, bool fallback);
 std::string ItemId(const Json& item, size_t index);
 std::string ItemName(const Json& item, size_t index);
 int PollSeconds(const Json& config);
+bool HardwareEnabled(const Json& config);
+// Returns only recognized temperature sensors, in Celsius; absent sensors stay absent.
+Json ParseTemperatures(const Json& tree);
+std::string FormatNetworkRate(double bytesPerSecond);
+std::string RenderDisplay(const Json& config, const std::vector<std::string>& keys, const std::vector<std::string>& values,
+    std::vector<std::vector<std::string>>* resolvedRows = nullptr);
+std::wstring WrapDisplayText(const std::wstring& text, const std::vector<std::string>& items,
+    const std::wstring& separator, float width, const std::function<float(const std::wstring&)>& measure);
+struct TextCell { std::wstring text; Gdiplus::RectF bounds; bool separator = false; };
+struct TextLayout {
+    std::wstring text;
+    int width = 0, height = 0, naturalHeight = 0;
+    float textHeight = 0;
+    float areaWidth = 0;
+    std::vector<TextCell> cells;
+};
+Gdiplus::StringAlignment TextAlignment(const std::string& value);
+TextLayout MeasureDisplayText(Gdiplus::Graphics& graphics, Gdiplus::Font& font, const std::wstring& text,
+    const std::vector<std::string>& items, const std::wstring& separator, float dpi, int maxWidth, int maxHeight, bool wrap,
+    const std::string& alignment = "center", const std::vector<std::vector<std::string>>& rows = {});
+void DrawDisplayText(Gdiplus::Graphics& graphics, Gdiplus::Font& font, Gdiplus::Brush& brush, const TextLayout& layout,
+    const Gdiplus::RectF& bounds, const std::string& alignment, bool wrap, bool alignTop);
+
+class HardwareMonitor {
+    struct State;
+    std::unique_ptr<State> state_;
+public:
+    HardwareMonitor();
+    ~HardwareMonitor();
+    std::vector<std::string> Read(const Json& config, class HttpClient& http);
+};
 
 struct Image {
     std::unique_ptr<Gdiplus::Bitmap> bitmap;
@@ -38,6 +70,9 @@ struct Image {
 };
 struct Content {
     std::string text;
+    std::vector<std::string> wrapItems;
+    std::vector<std::vector<std::string>> gridRows;
+    std::map<std::string,std::string> previewValues, previewTemplates;
     std::vector<std::shared_ptr<Image>> images;
 };
 struct Response {
@@ -69,6 +104,7 @@ class MonitorService {
     };
     std::map<std::string, Cache> cache_;
     HttpClient http_;
+    HardwareMonitor hardware_;
 public:
     void Stop() { http_.Stop(); }
     Content Fetch(const Json& config);

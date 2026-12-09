@@ -1,6 +1,7 @@
 """Local-only HTTP fixtures and process smoke checks. No third-party Python packages."""
 import base64
 import ctypes
+from ctypes import wintypes
 import http.server
 import json
 import shutil
@@ -56,6 +57,13 @@ class Fixtures(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/json":
             self.send(content={"value": 12.345})
+        elif self.path == "/sensors":
+            self.send(content={"Children": [
+                {"SensorId": "/intelcpu/0/temperature/0", "RawValue": 62.5},
+                {"SensorId": "/intelcpu/0/temperature/1", "RawValue": 55},
+                {"SensorId": "/nvidiagpu/0/temperature/0", "RawValue": 50},
+                {"SensorId": "/ram/0/temperature/0", "RawValue": 41},
+            ]})
         elif self.path == "/utf16":
             self.send(content='{"value":12.345}'.encode("utf-16"))
         elif self.path == "/reloaded":
@@ -167,6 +175,25 @@ def post(window, message):
 
 
 def smoke(executable, base):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+    work = wintypes.RECT()
+    if not user.SystemParametersInfoW(0x30, 0, ctypes.byref(work), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+    user.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+    user.MonitorFromRect.restype = ctypes.c_void_p
+    user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MonitorInfo)]
+    monitor = MonitorInfo()
+    monitor.size = ctypes.sizeof(monitor)
+    if not user.GetMonitorInfoW(user.MonitorFromRect(ctypes.byref(work), 2), ctypes.byref(monitor)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    screen = monitor.monitor
     for binary in (executable, executable.with_name("PinPulse.Settings.exe")):
         image = binary.read_bytes()
         pe_offset = struct.unpack_from("<I", image, 0x3C)[0]
@@ -175,6 +202,7 @@ def smoke(executable, base):
             raise RuntimeError(f"{binary.name} must use the GUI subsystem to avoid a console window")
     config = {"language": "zh-CN", "refreshSeconds": 1, "displayTemplate": "{items}", "windowMaxWidth": 320,
               "windowMaxHeight": 240, "startWithWindows": False,
+              "windowLeft": work.right - 1, "windowTop": work.bottom - 1,
               "items": [{"id": "json", "url": base + "/json", "template": "Value ${$.value:0.00}"}]}
     for label, items in (("text", config["items"]), ("image", [{"id": "image", "url": base + "/image"}])):
         config["items"] = items
@@ -197,6 +225,34 @@ def smoke(executable, base):
             if not window:
                 raise RuntimeError("Native floating window missing")
             if label == "text":
+                subprocess.run([sys.argv[3], "--preview", str(window), str(RUNTIME)], check=True, timeout=10)
+            def check_position():
+                bounds = wintypes.RECT()
+                if not user.GetWindowRect(window, ctypes.byref(bounds)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if not (screen.left <= bounds.left < bounds.right <= screen.right and
+                        screen.top <= bounds.top < bounds.bottom <= screen.bottom):
+                    raise RuntimeError("Floating window extends outside the monitor")
+                if config["windowTop"] + (bounds.bottom - bounds.top) <= screen.bottom and bounds.top != config["windowTop"]:
+                    raise RuntimeError("Intentional taskbar placement was moved into the work area")
+            check_position()
+            if label == "text":
+                # Exercise recovery after an already running window is moved under the taskbar.
+                user.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                              ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+                user.SetWindowPos(window, None, work.right - 1, work.bottom - 1, 0, 0, 0x15)
+                post(window, 0x7E)  # WM_DISPLAYCHANGE: same recovery used for monitor layout changes.
+                time.sleep(0.1)
+                check_position()
+                # A taskbar/other topmost window can change z-order without a new API result.
+                user.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                user.ShowWindow(window, 4)
+                user.SetWindowPos(window, ctypes.c_void_p(-2), 0, 0, 0, 0, 0x13)  # HWND_NOTOPMOST
+                user.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+                user.SendMessageW(window, 0x113, 5, 0)  # WM_TIMER / VisibilityTimer
+                user.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                if not (user.GetWindowLongW(window, -20) & 0x8):  # WS_EX_TOPMOST
+                    raise RuntimeError("Floating window did not restore its topmost state")
                 config["items"][0]["url"] = base + "/reloaded"
                 (RUNTIME / "config.json").write_text(json.dumps(config), encoding="utf-8")
                 user = ctypes.WinDLL("user32", use_last_error=True)
@@ -249,6 +305,7 @@ def main():
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         subprocess.run([sys.argv[1], str(ROOT / "tests" / "template-cases.json"), str(RUNTIME), base], check=True, timeout=60)
+        subprocess.run([sys.argv[3], str(RUNTIME / "render-layouts.json")], check=True, timeout=10)
         smoke(Path(sys.argv[2]), base)
         # Keep failed runs for diagnosis; successful runs should leave no runtime files.
         if RUNTIME.resolve().parent != (ROOT / "bin" / "tests").resolve():

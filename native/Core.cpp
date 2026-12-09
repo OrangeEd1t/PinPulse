@@ -308,7 +308,7 @@ Json LoadConfig(const std::wstring& path) {
     if (!ReadFile(file.value, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) || read != bytes.size()) throw Error("Read config");
     Json config = Json::parse(bytes);
     if (!config.is_object()) throw std::runtime_error("Config must be a JSON object");
-    if (!config.contains("items") || !config["items"].is_array() || config["items"].empty()) {
+    if (!config.contains("items") || !config["items"].is_array()) {
         if (config.contains("apiItems") && config["apiItems"].is_array() && !config["apiItems"].empty()) config["items"] = config["apiItems"];
         else if (config.contains("symbols") && config["symbols"].is_array()) {
             config["items"] = Json::array();
@@ -334,6 +334,7 @@ void SaveConfig(const std::wstring& path, const Json& config) {
 }
 int PollSeconds(const Json& config) {
     int interval = Int(config,"refreshSeconds",300,1,86400);
+    if (HardwareEnabled(config)) interval = std::min(interval,Int(config["hardware"],"refreshSeconds",2,1,60));
     if (config.contains("items") && config["items"].is_array()) for (const auto& item : config["items"]) if (item.is_object() && Bool(item,"enabled",true)) {
         int own = Int(item,"intervalSeconds",0,0,86400); if (own > 0) interval = std::min(interval, own);
     }
@@ -499,8 +500,224 @@ Content MonitorService::RenderItem(Json item, int timeout, size_t index) {
     }
     return result;
 }
+std::wstring WrapDisplayText(const std::wstring& text, const std::vector<std::string>& items,
+    const std::wstring& separator, float width, const std::function<float(const std::wstring&)>& measure) {
+    if (items.empty() || width <= 0) return text;
+    std::vector<std::wstring> groups;
+    for (const auto& item : items) if (!item.empty() && item.find_first_of("\r\n") == std::string::npos) groups.push_back(Wide(item));
+    std::wstring output, line;
+    for (size_t pos = 0; pos < text.size();) {
+        const std::wstring* item = nullptr;
+        for (const auto& value : groups)
+            if ((!item || value.size() > item->size()) && text.compare(pos,value.size(),value) == 0) item = &value;
+        if (!item) {
+            wchar_t ch = text[pos++]; output += ch;
+            if (ch == L'\r' || ch == L'\n') line.clear(); else line += ch;
+            continue;
+        }
+        if (line.find_first_not_of(L" \t") != std::wstring::npos && measure(line+*item) > width) {
+            if (!separator.empty() && separator.find(L'\n') == std::wstring::npos && line.size() >= separator.size() &&
+                line.compare(line.size()-separator.size(),separator.size(),separator) == 0) output.resize(output.size()-separator.size());
+            output += L'\n'; line.clear();
+        }
+        output += *item; line += *item; pos += item->size();
+    }
+    return output;
+}
+
+Gdiplus::StringAlignment TextAlignment(const std::string& value) {
+    auto alignment = Lower(Trim(value));
+    return alignment == "left" ? Gdiplus::StringAlignmentNear : alignment == "right" ? Gdiplus::StringAlignmentFar : Gdiplus::StringAlignmentCenter;
+}
+float AlignmentFactor(const std::string& value) {
+    auto alignment = TextAlignment(value);
+    return alignment == Gdiplus::StringAlignmentNear ? 0 : alignment == Gdiplus::StringAlignmentFar ? 1 : .5f;
+}
+TextLayout MeasureDisplayGrid(Gdiplus::Graphics& graphics, Gdiplus::Font& font, const std::wstring& text,
+    const std::wstring& separator, float dpi, int maxWidth, int maxHeight, bool wrap, const std::string& alignment,
+    const std::vector<std::vector<std::string>>& rows) {
+    using namespace Gdiplus;
+    TextLayout result; result.text = text;
+    size_t columns = 0; for (const auto& row : rows) columns = std::max(columns,row.size());
+    std::vector<float> widths(columns);
+    StringFormat single(StringFormat::GenericTypographic());
+    single.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    single.SetAlignment(StringAlignmentNear);
+    StringFormat format(StringFormat::GenericTypographic());
+    format.SetFormatFlags(wrap ? 0 : StringFormatFlagsNoWrap);
+    format.SetTrimming(wrap ? StringTrimmingNone : StringTrimmingEllipsisCharacter);
+    format.SetAlignment(TextAlignment(alignment)); format.SetLineAlignment(StringAlignmentCenter);
+    RectF measured;
+    for (const auto& row : rows) for (size_t c = 0; c < row.size(); ++c) {
+        auto value = Wide(row[c]);
+        graphics.MeasureString(value.c_str(),static_cast<int>(value.size()),&font,PointF(0,0),&single,&measured);
+        widths[c] = std::max(widths[c],std::ceil(measured.Width));
+    }
+    float gap = 0;
+    if (!separator.empty()) {
+        graphics.MeasureString(separator.c_str(),static_cast<int>(separator.size()),&font,PointF(0,0),&single,&measured);
+        gap = std::ceil(measured.Width);
+    }
+    float naturalWidth = columns ? (columns-1)*gap : 0;
+    for (float width : widths) naturalWidth += width;
+    result.width = std::max(static_cast<int>(80*dpi),static_cast<int>(std::ceil(naturalWidth + 28*dpi)));
+    if (maxWidth > 0) result.width = std::min(result.width,std::max(80,maxWidth));
+    result.areaWidth = std::max(1.0f,result.width-20*dpi);
+    if (wrap) for (auto& width : widths) width = std::min(width,result.areaWidth);
+    std::vector<size_t> starts{0}; size_t groupStart = 0; float groupWidth = 0;
+    for (size_t c = 0; c < columns; ++c) {
+        if (wrap && c > groupStart && groupWidth+gap+widths[c] > result.areaWidth) {
+            starts.push_back(c); groupStart = c; groupWidth = 0;
+        }
+        groupWidth += (c > groupStart ? gap : 0)+widths[c];
+    }
+    starts.push_back(columns);
+    float y = 0;
+    for (const auto& row : rows) for (size_t group = 0; group+1 < starts.size(); ++group) {
+        size_t start = starts[group], end = starts[group+1];
+        if (start >= row.size()) continue;
+        float height = 0, span = 0;
+        for (size_t c = start; c < end; ++c) {
+            span += (c > start ? gap : 0)+widths[c];
+            if (c < row.size()) {
+                auto value = Wide(row[c]);
+                graphics.MeasureString(value.c_str(),static_cast<int>(value.size()),&font,RectF(0,0,std::max(1.0f,widths[c]),10000),&format,&measured);
+                height = std::max(height,std::ceil(measured.Height));
+            }
+        }
+        float x = std::max(0.0f,result.areaWidth-span)*AlignmentFactor(alignment);
+        for (size_t c = start; c < end && c < row.size(); ++c) {
+            result.cells.push_back({Wide(row[c]),RectF(x,y,widths[c],height),false}); x += widths[c];
+            if (c+1 < end && c+1 < row.size()) {
+                if (gap > 0) result.cells.push_back({separator,RectF(x,y,gap,height),true});
+                x += gap;
+            }
+        }
+        y += height;
+    }
+    result.textHeight = y;
+    result.naturalHeight = std::max(static_cast<int>(28*dpi),static_cast<int>(std::ceil(y+12*dpi)));
+    result.height = maxHeight > 0 ? std::min(result.naturalHeight,maxHeight) : result.naturalHeight;
+    return result;
+}
+TextLayout MeasureDisplayText(Gdiplus::Graphics& graphics, Gdiplus::Font& font, const std::wstring& text,
+    const std::vector<std::string>& items, const std::wstring& separator, float dpi, int maxWidth, int maxHeight, bool wrap,
+    const std::string& alignment, const std::vector<std::vector<std::string>>& rows) {
+    using namespace Gdiplus;
+    if (!rows.empty() && separator.find_first_of(L"\r\n") == std::wstring::npos)
+        return MeasureDisplayGrid(graphics,font,text,separator,dpi,maxWidth,maxHeight,wrap,alignment,rows);
+    StringFormat single(StringFormat::GenericTypographic());
+    single.SetAlignment(TextAlignment(alignment)); single.SetLineAlignment(StringAlignmentCenter);
+    single.SetFormatFlags(StringFormatFlagsNoWrap);
+    single.SetTrimming(StringTrimmingEllipsisCharacter);
+    StringFormat format(&single);
+    format.SetFormatFlags(wrap ? 0 : StringFormatFlagsNoWrap);
+    format.SetTrimming(wrap ? StringTrimmingNone : StringTrimmingEllipsisCharacter);
+    RectF bounds;
+    graphics.MeasureString(text.c_str(),static_cast<int>(text.size()),&font,PointF(0,0),&single,&bounds);
+    TextLayout result;
+    result.width = std::max(static_cast<int>(80*dpi),static_cast<int>(std::ceil(bounds.Width + 28*dpi)));
+    if (maxWidth > 0) result.width = std::min(result.width,std::max(80,maxWidth));
+    float available = std::max(1.0f,result.width - 20*dpi);
+    result.areaWidth = available;
+    result.text = wrap ? WrapDisplayText(text,items,separator,available,[&](const std::wstring& value) {
+        RectF measured;
+        graphics.MeasureString(value.c_str(),static_cast<int>(value.size()),&font,PointF(0,0),&single,&measured);
+        return measured.Width;
+    }) : text;
+    if (wrap) graphics.MeasureString(result.text.c_str(),static_cast<int>(result.text.size()),&font,RectF(0,0,available,10000),&format,&bounds);
+    result.textHeight = text.empty() ? 0 : std::ceil(bounds.Height);
+    result.naturalHeight = std::max(static_cast<int>(28*dpi),static_cast<int>(std::ceil(result.textHeight+12*dpi)));
+    result.height = maxHeight > 0 ? std::min(result.naturalHeight,maxHeight) : result.naturalHeight;
+    return result;
+}
+
+void DrawDisplayText(Gdiplus::Graphics& graphics, Gdiplus::Font& font, Gdiplus::Brush& brush, const TextLayout& layout,
+    const Gdiplus::RectF& bounds, const std::string& alignment, bool wrap, bool alignTop) {
+    using namespace Gdiplus;
+    StringFormat format(StringFormat::GenericTypographic());
+    format.SetFormatFlags(wrap ? 0 : StringFormatFlagsNoWrap);
+    format.SetTrimming(wrap ? StringTrimmingNone : StringTrimmingEllipsisCharacter);
+    format.SetAlignment(TextAlignment(alignment)); format.SetLineAlignment(alignTop ? StringAlignmentNear : StringAlignmentCenter);
+    if (layout.cells.empty()) {
+        graphics.DrawString(layout.text.c_str(),static_cast<int>(layout.text.size()),&font,bounds,&format,&brush); return;
+    }
+    auto state = graphics.Save(); graphics.SetClip(bounds,CombineModeIntersect);
+    float x = bounds.X + (bounds.Width-layout.areaWidth)*AlignmentFactor(alignment);
+    float y = bounds.Y + (alignTop ? 0 : (bounds.Height-layout.textHeight)/2);
+    format.SetLineAlignment(StringAlignmentNear);
+    for (const auto& cell : layout.cells) {
+        format.SetAlignment(cell.separator ? StringAlignmentNear : TextAlignment(alignment));
+        RectF rect = cell.bounds; rect.X += x; rect.Y += y;
+        graphics.DrawString(cell.text.c_str(),static_cast<int>(cell.text.size()),&font,rect,&format,&brush);
+    }
+    graphics.Restore(state);
+}
+
+bool IsDisplayFieldExcluded(const Json& config, const std::string& key) {
+    if (!config.contains("displayExcludedFields") || !config["displayExcludedFields"].is_array()) return false;
+    const auto normalized = Lower(key);
+    for (const auto& field : config["displayExcludedFields"])
+        if (field.is_string() && Lower(field.get<std::string>()) == normalized) return true;
+    return false;
+}
+std::string RenderDisplay(const Json& config, const std::vector<std::string>& allKeys, const std::vector<std::string>& allParts,
+    std::vector<std::vector<std::string>>* resolvedRows) {
+    if (resolvedRows) resolvedRows->clear();
+    auto outerTemplate = String(config,"displayTemplate","{items}");
+    bool captureRows = resolvedRows && DecodeEscapes(outerTemplate.empty() ? "{items}" : outerTemplate) == "{items}";
+    std::vector<std::string> keys, parts;
+    for (size_t i = 0; i < allKeys.size(); ++i) if (!IsDisplayFieldExcluded(config,allKeys[i])) {
+        keys.push_back(allKeys[i]); parts.push_back(allParts[i]);
+    }
+    std::string separator = DecodeEscapes(String(config,"itemSeparator","   "));
+    auto join = [](const std::vector<std::string>& values, const std::string& sep) {
+        std::string text;
+        for (size_t i = 0; i < values.size(); ++i) { if (i) text += sep; text += values[i]; }
+        return text;
+    };
+    SYSTEMTIME time; GetLocalTime(&time); char date[32], clock[32];
+    std::snprintf(date,sizeof(date),"%04d-%02d-%02d",time.wYear,time.wMonth,time.wDay);
+    std::snprintf(clock,sizeof(clock),"%02d:%02d:%02d",time.wHour,time.wMinute,time.wSecond);
+    std::string joined = join(parts,separator);
+    if (config.contains("displayRows") && config["displayRows"].is_array() && !config["displayRows"].empty()) {
+        std::map<std::string,std::string> fields{{"date",date},{"time",clock},{"count",std::to_string(parts.size())}};
+        for (size_t i = 0; i < keys.size(); ++i) fields[Lower(keys[i])] = parts[i];
+        std::set<std::string> used; std::vector<std::string> lines;
+        for (const auto& row : config["displayRows"]) {
+            if (!row.is_array()) continue;
+            std::vector<std::string> line;
+            for (const auto& field : row) if (field.is_string()) {
+                auto key = Lower(field.get<std::string>()); auto found = fields.find(key);
+                if (found != fields.end() && used.insert(key).second && !found->second.empty()) line.push_back(found->second);
+            }
+            if (!line.empty()) {
+                lines.push_back(join(line,separator));
+                if (captureRows) resolvedRows->push_back(line);
+            }
+        }
+        std::vector<std::string> remaining;
+        for (size_t i = 0; i < keys.size(); ++i) if (used.insert(Lower(keys[i])).second && !parts[i].empty()) remaining.push_back(parts[i]);
+        if (!remaining.empty()) {
+            lines.push_back(join(remaining,separator));
+            if (captureRows) resolvedRows->push_back(remaining);
+        }
+        joined = join(lines,"\n");
+    }
+    std::string text = DecodeEscapes(String(config,"displayTemplate","{items}")); if (text.empty()) text = "{items}";
+    const std::map<std::string,std::string> tokens{{"{items}",joined},{"{count}",std::to_string(parts.size())},{"{date}",date},{"{time}",clock}};
+    for (size_t pos = 0; pos < text.size();) {
+        bool replaced = false;
+        for (const auto& token : tokens) if (text.compare(pos,token.first.size(),token.first) == 0) {
+            text.replace(pos,token.first.size(),token.second); pos += token.second.size(); replaced = true; break;
+        }
+        if (!replaced) ++pos;
+    }
+    return text;
+}
+
 Content MonitorService::Fetch(const Json& config) {
-    Content result; std::set<std::string> active; std::vector<std::string> parts;
+    Content result; std::set<std::string> active; std::vector<std::string> parts, layoutKeys;
     auto now = std::chrono::steady_clock::now();
     if (config.contains("items") && config["items"].is_array()) for (size_t i = 0; i < config["items"].size(); ++i) {
         const auto& item = config["items"][i]; if (!item.is_object() || !Bool(item,"enabled",true)) continue;
@@ -517,25 +734,22 @@ Content MonitorService::Fetch(const Json& config) {
             cache_[id] = std::move(updated); cached = cache_.find(id);
         }
         parts.push_back(cached->second.content.text);
-        result.images.insert(result.images.end(),cached->second.content.images.begin(),cached->second.content.images.end());
+        layoutKeys.push_back("item:"+id);
+        Json previewSource = item; ApplyItemDefaults(previewSource);
+        result.previewTemplates["item:"+id] = String(previewSource,"template");
+        if (!IsDisplayFieldExcluded(config,"item:"+id))
+            result.images.insert(result.images.end(),cached->second.content.images.begin(),cached->second.content.images.end());
     }
     for (auto it = cache_.begin(); it != cache_.end();) if (!active.count(it->first)) it = cache_.erase(it); else ++it;
+    auto hardware = hardware_.Read(config,http_);
+    parts.insert(parts.end(),hardware.begin(),hardware.end());
+    const char* metrics[] = {"cpuUsage","cpuTemperature","memoryUsage","memoryUsed","memoryTemperature","gpuUsage","gpuMemoryUsed","gpuTemperature","networkUpload","networkDownload"};
+    if (config.contains("hardware") && config["hardware"].is_object())
+        for (const char* metric : metrics) if (Bool(config["hardware"],metric,false)) layoutKeys.push_back(std::string("hardware:")+metric);
     if (parts.empty()) throw std::runtime_error("No enabled data items");
-    std::string separator = DecodeEscapes(String(config,"itemSeparator","   ")), joined;
-    for (size_t i = 0; i < parts.size(); ++i) { if (i) joined += separator; joined += parts[i]; }
-    SYSTEMTIME time; GetLocalTime(&time); char date[32], clock[32];
-    std::snprintf(date,sizeof(date),"%04d-%02d-%02d",time.wYear,time.wMonth,time.wDay);
-    std::snprintf(clock,sizeof(clock),"%02d:%02d:%02d",time.wHour,time.wMinute,time.wSecond);
-    result.text = DecodeEscapes(String(config,"displayTemplate","{items}")); if (result.text.empty()) result.text = "{items}";
-    // Substitute in one pass so literal tokens within API output are preserved.
-    const std::map<std::string,std::string> tokens{{"{items}",joined},{"{count}",std::to_string(parts.size())},{"{date}",date},{"{time}",clock}};
-    for (size_t pos = 0; pos < result.text.size();) {
-        bool replaced = false;
-        for (const auto& token : tokens) if (result.text.compare(pos,token.first.size(),token.first) == 0) {
-            result.text.replace(pos,token.first.size(),token.second); pos += token.second.size(); replaced = true; break;
-        }
-        if (!replaced) ++pos;
-    }
+    result.text = RenderDisplay(config,layoutKeys,parts,&result.gridRows);
+    for (size_t i = 0; i < layoutKeys.size(); ++i) if (!IsDisplayFieldExcluded(config,layoutKeys[i])) result.wrapItems.push_back(parts[i]);
+    for (size_t i = 0; i < layoutKeys.size(); ++i) result.previewValues[layoutKeys[i]] = parts[i];
     return result;
 }
 }

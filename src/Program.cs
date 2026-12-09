@@ -25,7 +25,7 @@ namespace PinPulse
                     else if (args[i] == "--owner-window") ownerWindow = new IntPtr(Int64.Parse(args[++i]));
                 }
                 AppConfig settingsConfig = AppConfig.Load(configDir);
-                using (SettingsForm settings = new SettingsForm(settingsConfig))
+                using (SettingsForm settings = new SettingsForm(settingsConfig, ownerWindow))
                 {
                     settings.Saved += delegate
                     {

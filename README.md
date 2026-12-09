@@ -15,6 +15,7 @@ PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. 
 - Chinese and English interface text
 - Start-at-login support on Windows and macOS
 - Native Windows settings window for editing and testing items
+- Optional Windows CPU/RAM/GPU usage, memory/VRAM usage and temperature display, including hardware-only configurations
 
 ## Quick start
 
@@ -61,8 +62,9 @@ Windows controls:
 - Right-click the tray icon to show/hide the window, refresh, open Settings, open the config folder, or exit.
 - Double-click the tray icon to open Settings.
 - Use **General** for language, startup, and default refresh/timeout.
-- Use **Content** for the combined display format, template, and item separator.
-- Use **Window** for size, wrapping, typography, and background; conditional options appear when needed.
+- Use **Display** for layout, maximum width, typography, and background, with a persistent text preview on the right. Width follows content unless limited; text wraps at the limit and height grows with content. When opened from the tray, the preview uses the resident process's current readings, DPI, and matching layout rules; unavailable readings or edited templates use samples. Layout/style changes apply after saving.
+- Choose **Horizontal**, **One per line**, or **Custom rows**, with spaces, bars, or a custom separator. Drag fields to arrange them. Editor fields use equal-sized buttons; standard custom rows share column widths in both the preview and floating window. Any field can be removed regardless of its enabled state; removal affects display only, and Add content restores it. Deleting a row merges its fields. Newly enabled, unassigned fields are appended unless explicitly removed.
+- Expand the advanced template editor to insert fields or press Enter for a line break. Explicit line breaks are always retained; automatic wrapping prefers boundaries between complete items.
 - Use **Monitor Items** to add, duplicate, reorder, enable, test, and edit data sources.
 
 ### macOS
@@ -133,16 +135,21 @@ Start with [`config.example.json`](config.example.json). Windows writes its acti
 | `requestTimeoutSeconds` | Default request timeout, from 3 to 120 seconds |
 | `displayTemplate` | Final display format; must include `{items}` when saved through Windows Settings |
 | `itemSeparator` | Text placed between rendered items; `\n` and `\t` escapes are supported |
+| `displayRows` | Optional Windows text layout: arrays of field references, e.g. `[["item:btc","item:eth"],["hardware:cpuUsage","time"]]` |
+| `displayExcludedFields` | Explicitly removed Windows field references, e.g. `["item:btc","hardware:gpuUsage"]`; preserved across layout changes and re-enabling |
 | `startWithWindows` | Controls startup on both platforms; the historical key name is retained for schema compatibility |
 | `windowMaxWidth` | Windows maximum width in pixels; `0` follows content automatically. At the limit, text wraps or clips according to the wrapping setting |
-| `windowMaxHeight` | Maximum height in pixels; `0` keeps automatic height. Wrapped text beyond the limit is clipped |
+| `windowMaxHeight` | Maximum height in pixels for manual configuration; `0` keeps automatic height. Content beyond the limit is clipped. Saving from Windows Settings resets this to `0` |
 | `windowFontFamily` / `windowFontSize` / `windowFontColor` / `windowFontBold` | Floating-window font settings |
-| `windowTextWrap` | Enables multi-line wrapping |
+| `windowTextWrap` | Automatic wrapping switch for manual configuration; explicit line breaks are always retained. Saving from Windows Settings enables this |
+| `windowTextAlignment` | Text alignment: `left`, `center` (default), or `right` |
 | `windowBackgroundColor` | Background color in `#RRGGBB` format |
 | `windowBackgroundTransparent` | Makes the window background transparent when `true` |
 | `windowLeft` / `windowTop` | Saved window position; maintained automatically when the window is moved |
 
 The combined display template supports `{items}`, `{count}`, `{date}`, and `{time}`. Dates use `yyyy-MM-dd`; times use `HH:mm:ss`.
+
+Row references use `item:<id>`, `hardware:<metric-key>`, `time`, `date`, or `count`. `itemSeparator` joins fields within each row, and `{items}` receives the combined rows. Missing/disabled references do not create blank lines; unassigned enabled items are appended on a final row unless explicitly removed. Without `displayRows`, the existing layout is preserved. Images continue to appear below the text; macOS does not yet use this field.
 
 Examples:
 
@@ -153,6 +160,28 @@ Examples:
 ```json
 "displayTemplate": "{count} feeds\n{items}"
 ```
+
+### Hardware monitoring (Windows)
+
+Open **Settings → Hardware** to choose individual metrics and a hardware refresh interval (1–60 seconds, default 2). All metrics default to off. Hardware results follow API items and use the same separator, display template and styling; `{count}` includes selected hardware metrics. Disable all API items or set `"items": []` for hardware-only monitoring.
+
+The `hardware` object accepts these fields; see [`config.example.json`](config.example.json) for defaults:
+
+| Field | Purpose |
+| --- | --- |
+| `cpuUsage` / `gpuUsage` / `memoryUsage` | CPU, GPU and physical memory utilization (%) |
+| `memoryUsed` | Used / total physical memory (GiB) |
+| `gpuMemoryUsed` | Total dedicated VRAM used across adapters (GiB), excluding shared system memory |
+| `networkUpload` / `networkDownload` | Independent upload / download rate switches, off by default; compact B/s, K/s, M/s or G/s units, using multiples of 1024 |
+| `cpuTemperature` / `gpuTemperature` / `memoryTemperature` | CPU, GPU and RAM temperatures (°C) |
+| `refreshSeconds` | Hardware sampling interval, 1–60 seconds; preserves each API item's request interval |
+| `sensorUrl` | LibreHardwareMonitor JSON URL; defaults to `http://127.0.0.1:8085/data.json` |
+
+CPU and RAM use Windows APIs, while GPU utilization and VRAM use Windows performance counters. These metrics need no additional software. CPU utilization requires two samples. GPU utilization sums processes on each physical engine and reports the busiest engine across adapters, capped at 100%. Sampling uses the existing background worker, so network requests may delay display updates.
+
+Network rates sum the interfaces exposed by Windows `Network Interface` performance counters, using byte changes between samples. The first sample shows `--`. These are transfer rates rather than cumulative totals, follow the hardware refresh interval, and need no temperature provider. Multiple active interfaces are combined, including virtual interfaces exposed by the system.
+
+For temperatures, run [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) separately, enable its web server in Options, and enter its `/data.json` URL. PinPulse only reads data; it does not install drivers or launch the provider. Temperatures report the highest matching sensor per component type; RAM temperature requires suitable sensors. Missing sensors, unavailable counters or provider failures show `--`; stale temperatures are cleared. Numeric `RawValue` and older Celsius `Value` text are supported ([provider implementation](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)). Hardware monitoring is not yet implemented on macOS.
 
 ### Monitor item fields
 

@@ -30,7 +30,7 @@ Push-Location (Join-Path $root 'native')
 try {
     & $ZigPath rc /fo $resource PinPulse.rc
     if ($LASTEXITCODE -ne 0) { throw 'Resource compilation failed.' }
-    & $ZigPath c++ -target $target -std=c++17 -Oz -fno-rtti -DNDEBUG -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0603 -static -municode '-Wl,--subsystem,windows' '-Wl,--strip-all' Core.cpp WinMain.cpp $resource -o $out -lwinhttp -lgdiplus -lshlwapi -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -luser32 -ladvapi32
+    & $ZigPath c++ -target $target -std=c++17 -Oz -fno-rtti -DNDEBUG -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0603 -static -municode '-Wl,--subsystem,windows' '-Wl,--strip-all' Core.cpp HardwareMonitor.cpp WinMain.cpp $resource -o $out -lpdh -lwinhttp -lgdiplus -lshlwapi -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -luser32 -ladvapi32
     if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed.' }
 } finally {
     Pop-Location

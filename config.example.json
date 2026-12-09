@@ -4,7 +4,22 @@
   "requestTimeoutSeconds": 10,
   "displayTemplate": "{items}",
   "itemSeparator": "   ",
+  "windowTextAlignment": "center",
   "startWithWindows": false,
+  "hardware": {
+    "refreshSeconds": 2,
+    "cpuUsage": false,
+    "cpuTemperature": false,
+    "memoryUsage": false,
+    "memoryUsed": false,
+    "memoryTemperature": false,
+    "gpuUsage": false,
+    "gpuMemoryUsed": false,
+    "gpuTemperature": false,
+    "networkUpload": false,
+    "networkDownload": false,
+    "sensorUrl": "http://127.0.0.1:8085/data.json"
+  },
   "items": [
     {
       "type": "coin",

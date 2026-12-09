@@ -21,8 +21,11 @@ namespace PinPulse
             EnglishText["GeneralSettings"] = "General";
             EnglishText["TaskbarSettings"] = "Window";
             EnglishText["DisplaySettings"] = "Content";
-            EnglishText["GeneralDescription"] = "Language, startup and default refresh settings.";
-            EnglishText["DisplayDescription"] = "Choose how data values are combined and displayed.";
+            EnglishText["GeneralDescription"] = "Make PinPulse feel at home on your desktop.";
+            EnglishText["BrandTagline"] = "Desktop monitoring";
+            EnglishText["StartupSettings"] = "Startup";
+            EnglishText["StartupHint"] = "Keep your desktop data ready when you sign in to Windows.";
+            EnglishText["DisplayDescription"] = "Arrange your content and fine-tune its appearance with a live preview.";
             EnglishText["WindowDescription"] = "Adjust the floating window size, typography and background.";
             EnglishText["ItemsDescription"] = "Manage data sources; expand advanced options when needed.";
             EnglishText["DefaultTiming"] = "Default refresh";
@@ -60,7 +63,7 @@ namespace PinPulse
             EnglishText["TaskbarOffsetX"] = "Horizontal offset";
             EnglishText["TaskbarOffsetY"] = "Vertical offset";
             EnglishText["TaskbarOffsetHint"] = "Positive values move right or down. Negative values move the other way.";
-            EnglishText["TaskbarWidth"] = "Size and wrapping";
+            EnglishText["TaskbarWidth"] = "Window width";
             EnglishText["TaskbarWidthAutoMode"] = "Auto width";
             EnglishText["TaskbarWidthFixedMode"] = "Fixed width";
             EnglishText["TaskbarFixedWidth"] = "Width";
@@ -126,7 +129,7 @@ namespace PinPulse
             EnglishText["ValidationSymbolRequired"] = "Enter at least one symbol.";
             EnglishText["ValidationApiUrlRequired"] = "API URL is required.";
             EnglishText["ValidationApiItemsInvalid"] = "API Items JSON is invalid.";
-            EnglishText["ValidationApiItemsRequired"] = "Enable at least one API item.";
+            EnglishText["ValidationApiItemsRequired"] = "Enable at least one API item or hardware metric.";
             EnglishText["ValidationHeadersInvalid"] = "Headers are invalid. Use the format Name: Value.";
             EnglishText["ValidationDisplayTemplateItemsRequired"] = "Display template must include the Items field.";
             EnglishText["ValidationCoinSymbolUnsupported"] = "This coin symbol is not supported yet. Try BTC, ETH, SOL, XRP, DOGE, ADA, BNB, TRX, or DOT.";
@@ -151,8 +154,11 @@ namespace PinPulse
             ChineseText["GeneralSettings"] = "\u901a\u7528";
             ChineseText["TaskbarSettings"] = "窗口样式";
             ChineseText["DisplaySettings"] = "显示内容";
-            ChineseText["GeneralDescription"] = "管理语言、启动方式与默认刷新设置。";
-            ChineseText["DisplayDescription"] = "选择内容组合方式，预览悬浮窗口显示的文字。";
+            ChineseText["GeneralDescription"] = "设置语言与启动方式，让桌面监控融入日常。";
+            ChineseText["BrandTagline"] = "桌面数据监控";
+            ChineseText["StartupSettings"] = "启动方式";
+            ChineseText["StartupHint"] = "登录 Windows 后自动运行，让关注的数据始终在桌面。";
+            ChineseText["DisplayDescription"] = "编排内容、调整外观，实时预览悬浮窗效果。";
             ChineseText["WindowDescription"] = "设置窗口尺寸、文字换行、字体与背景。";
             ChineseText["ItemsDescription"] = "管理数据来源与单项刷新，按需展开高级请求参数。";
             ChineseText["DefaultTiming"] = "默认刷新";
@@ -179,7 +185,7 @@ namespace PinPulse
             ChineseText["TaskbarOffsetX"] = "水平偏移";
             ChineseText["TaskbarOffsetY"] = "垂直偏移";
             ChineseText["TaskbarOffsetHint"] = "数值越大越向右或向下，负数反向移动。";
-            ChineseText["TaskbarWidth"] = "尺寸与换行";
+            ChineseText["TaskbarWidth"] = "窗口宽度";
             ChineseText["TaskbarWidthAutoMode"] = "自动宽度";
             ChineseText["TaskbarWidthFixedMode"] = "固定宽度";
             ChineseText["TaskbarFixedWidth"] = "宽度";
@@ -275,6 +281,112 @@ namespace PinPulse
             ChineseText["TokenDate"] = "\u65e5\u671f";
             ChineseText["TokenCount"] = "\u6570\u91cf";
             ChineseText["ValidationDisplayTemplateItemsRequired"] = "\u663e\u793a\u6a21\u677f\u9700\u8981\u5305\u542b\u201c\u6570\u636e\u9879\u201d\u5b57\u6bb5\u3002";
+            AddHardwareText();
+        }
+
+        private static void AddHardwareText()
+        {
+            EnglishText["HardwareSettings"] = "Hardware";
+            ChineseText["HardwareSettings"] = "硬件监控";
+            EnglishText["HardwareDescription"] = "Choose CPU, memory, GPU and network upload/download metrics to display.";
+            ChineseText["HardwareDescription"] = "按需选择 CPU、内存、GPU 和网络上下行速率，可与 API 数据一起显示。";
+            EnglishText["HardwareMetrics"] = "Metrics to display";
+            ChineseText["HardwareMetrics"] = "选择展示指标";
+            EnglishText["HardwareRefresh"] = "Hardware refresh (1–60 seconds)";
+            ChineseText["HardwareRefresh"] = "硬件刷新（1–60 秒）";
+            EnglishText["HardwareSensors"] = "Temperature source · LibreHardwareMonitor";
+            ChineseText["HardwareSensors"] = "温度数据源 · LibreHardwareMonitor";
+            EnglishText["HardwareSensorUrl"] = "Sensor JSON URL";
+            ChineseText["HardwareSensorUrl"] = "传感器 JSON 地址";
+            EnglishText["HardwareSensorHint"] = "For temperatures, run LibreHardwareMonitor and enable its web server. Missing sensors show --. CPU needs two samples. GPU shows the busiest engine; VRAM is total dedicated memory used across adapters. Temperatures use the highest matching sensor.";
+            ChineseText["HardwareSensorHint"] = "温度需运行 LibreHardwareMonitor 并开启 Web 服务器，缺少传感器时显示 --。CPU 使用率需两次采样。GPU 显示最忙引擎使用率，显存为所有显卡已用专用显存之和；温度取同类传感器最高值。";
+            EnglishText["HardwareSensorUrlInvalid"] = "Enter a valid HTTP or HTTPS sensor JSON URL.";
+            ChineseText["HardwareSensorUrlInvalid"] = "请输入有效的 HTTP 或 HTTPS 传感器 JSON 地址。";
+            ChineseText["ValidationApiItemsRequired"] = "请至少启用一个 API 监控项或硬件指标。";
+            string[] english = { "CPU", "CPU temp", "RAM", "RAM used", "RAM temp", "GPU", "VRAM used", "GPU temp", "Upload", "Download" };
+            string[] chinese = { "CPU", "CPU 温度", "内存", "已用内存", "内存温度", "GPU", "已用显存", "GPU 温度", "上行", "下行" };
+            for (int i = 0; i < HardwareConfig.Metrics.Length; i++)
+            {
+                EnglishText["Hardware_" + HardwareConfig.Metrics[i]] = english[i];
+                ChineseText["Hardware_" + HardwareConfig.Metrics[i]] = chinese[i];
+            }
+
+            ChineseText["DisplaySettings"] = "显示设置";
+            EnglishText["DisplaySettings"] = "Display";
+            ChineseText["DisplayDescription"] = "编排内容、调整外观，实时预览悬浮窗效果。";
+            EnglishText["DisplayDescription"] = "Choose a layout and window style; preview changes on the right.";
+            ChineseText["LayoutTitle"] = "内容布局";
+            EnglishText["LayoutTitle"] = "Content layout";
+            ChineseText["LayoutHorizontal"] = "横向排列";
+            EnglishText["LayoutHorizontal"] = "Horizontal";
+            ChineseText["LayoutVertical"] = "每项一行";
+            EnglishText["LayoutVertical"] = "One per line";
+            ChineseText["LayoutRows"] = "自定义分行";
+            EnglishText["LayoutRows"] = "Custom rows";
+            ChineseText["SeparatorSpace"] = "空格";
+            EnglishText["SeparatorSpace"] = "Spaces";
+            ChineseText["SeparatorBar"] = "竖线 |";
+            EnglishText["SeparatorBar"] = "Bar |";
+            ChineseText["AddDisplayRow"] = "＋ 添加一行";
+            EnglishText["AddDisplayRow"] = "+ Add row";
+            ChineseText["RowPrevious"] = "移到上一行";
+            EnglishText["RowPrevious"] = "Previous row";
+            ChineseText["RowNext"] = "移到下一行";
+            EnglishText["RowNext"] = "Next row";
+            ChineseText["RowMoveLeft"] = "向左移动";
+            EnglishText["RowMoveLeft"] = "Move left";
+            ChineseText["RowMoveRight"] = "向右移动";
+            EnglishText["RowMoveRight"] = "Move right";
+            ChineseText["RowRemoveField"] = "移除所选字段";
+            EnglishText["RowRemoveField"] = "Remove field";
+            ChineseText["RowDeleteField"] = "移除字段";
+            EnglishText["RowDeleteField"] = "Remove field";
+            ChineseText["AdvancedDisplay"] = "高级：整体格式与模板";
+            EnglishText["AdvancedDisplay"] = "Advanced: format and template";
+            ChineseText["InsertLineBreak"] = "插入换行";
+            EnglishText["InsertLineBreak"] = "Line break";
+            ChineseText["MultilineTemplateHint"] = "Enter 直接换行；可点击按钮插入字段。\n{items} 表示上方布局中的全部数据项。";
+            EnglishText["MultilineTemplateHint"] = "Press Enter for a new line; use buttons to insert fields.\n{items} contains all data items in the layout above.";
+            ChineseText["LivePreview"] = "悬浮窗预览";
+            EnglishText["LivePreview"] = "Window preview";
+            ChineseText["PreviewSampleHint"] = "示例数据，非实时行情。\n棋盘格表示透明背景；较大的窗口会按比例缩小。\n修改仅在保存后应用到悬浮窗。";
+            EnglishText["PreviewSampleHint"] = "Sample data, not live readings.\nCheckerboard indicates transparency. Large windows are scaled to fit.\nChanges apply to the floating window after saving.";
+            ChineseText["PreviewLiveHint"] = "使用悬浮窗当前监控数据，数值随采样更新。\n棋盘格表示透明背景；较大的窗口按比例缩小。\n布局和样式在保存后应用到悬浮窗。";
+            EnglishText["PreviewLiveHint"] = "Current readings from the floating window.\nCheckerboard indicates transparency; large windows are scaled to fit.\nLayout and style apply after saving.";
+            ChineseText["PreviewMixedHint"] = "已有数据使用当前读数，新修改的内容使用示例。\n棋盘格表示透明背景；较大的窗口按比例缩小。\n布局和样式在保存后应用到悬浮窗。";
+            EnglishText["PreviewMixedHint"] = "Current readings, with samples for edited/new fields.\nCheckerboard indicates transparency; large windows are scaled to fit.\nLayout and style apply after saving.";
+            ChineseText["WindowWidthLimitChoice"] = "限制最大宽度";
+            EnglishText["WindowWidthLimitChoice"] = "Limit maximum width";
+            ChineseText["WindowHeightLimitChoice"] = "限制高度（未勾选自动增高）";
+            EnglishText["WindowHeightLimitChoice"] = "Limit height (off: auto height)";
+            ChineseText["WrapAtWidth"] = "超出宽度时自动换行（保留手动分行）";
+            EnglishText["WrapAtWidth"] = "Wrap at width limit (keep explicit line breaks)";
+            ChineseText["LayoutDisabled"] = "已停用";
+            EnglishText["LayoutDisabled"] = "disabled";
+            ChineseText["DisplayRow"] = "第 {0} 行";
+            EnglishText["DisplayRow"] = "Row {0}";
+            ChineseText["RowAddField"] = "添加内容";
+            EnglishText["RowAddField"] = "Add content";
+            ChineseText["RowDelete"] = "删除行";
+            EnglishText["RowDelete"] = "Delete row";
+            ChineseText["RowEditingHint"] = "拖动调整位置";
+            EnglishText["RowEditingHint"] = "Drag to arrange";
+            ChineseText["LayoutNetworkUpload"] = "上行流量";
+            EnglishText["LayoutNetworkUpload"] = "Upload";
+            ChineseText["LayoutNetworkDownload"] = "下行流量";
+            EnglishText["LayoutNetworkDownload"] = "Download";
+            ChineseText["TextAlignment"] = "对齐方式";
+            EnglishText["TextAlignment"] = "Text alignment";
+            ChineseText["AlignLeft"] = "左对齐";
+            EnglishText["AlignLeft"] = "Left";
+            ChineseText["AlignCenter"] = "居中";
+            EnglishText["AlignCenter"] = "Center";
+            ChineseText["AlignRight"] = "右对齐";
+            EnglishText["AlignRight"] = "Right";
+            ChineseText["AdvancedSize"] = "高级：限制最大高度";
+            EnglishText["AdvancedSize"] = "Advanced: maximum height";
+            ChineseText["LayoutItem"] = "数据项";
+            EnglishText["LayoutItem"] = "Item";
         }
 
         public static string DefaultLanguage()

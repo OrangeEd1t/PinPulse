@@ -6,11 +6,12 @@
 #include <condition_variable>
 #include <thread>
 #include <stdexcept>
+#include <cstring>
 
 using namespace pinpulse;
 namespace {
 constexpr UINT DataReady = WM_APP + 1, TrayEvent = WM_APP + 2;
-constexpr UINT RefreshTimer = 1, PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4;
+constexpr UINT RefreshTimer = 1, PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4, VisibilityTimer = 5;
 constexpr UINT Toggle = 101, Refresh = 102, Settings = 103, Folder = 104, Exit = 105, Reload = 106;
 std::wstring ExePath() {
     std::wstring path(32768, L'\0'); DWORD count = GetModuleFileNameW(nullptr, &path[0], static_cast<DWORD>(path.size()));
@@ -62,9 +63,12 @@ class App {
     HWND window_ = nullptr;
     HICON icon_ = nullptr;
     NOTIFYICONDATAW tray_{};
-    bool trayVisible_ = false, hidden_ = false, smoke_ = false, stopping_ = false;
+    bool trayVisible_ = false, hidden_ = false, smoke_ = false, stopping_ = false, menuOpen_ = false;
     unsigned generation_ = 1;
     Content content_;
+    HANDLE previewMap_ = nullptr;
+    unsigned char* previewView_ = nullptr;
+    static constexpr DWORD PreviewCapacity = 1024 * 1024;
     bool error_ = false;
     HANDLE settingsProcess_ = nullptr;
     UINT taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
@@ -143,8 +147,13 @@ class App {
         } else { SetContent(std::move(update.content),false); SetTooltip(content_.text); }
     }
     void SetContent(Content content, bool error) {
-        if (content.text == content_.text && content.images == content_.images && error == error_) return;
+        if (content.text == content_.text && content.images == content_.images && content.wrapItems == content_.wrapItems &&
+            content.gridRows == content_.gridRows && content.previewValues == content_.previewValues && content.previewTemplates == content_.previewTemplates && error == error_) return;
         content_ = std::move(content); error_ = error; Render();
+    }
+    void EnsureTopmost() {
+        if (!hidden_ && !settingsProcess_ && !menuOpen_ && IsWindowVisible(window_))
+            SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     void ReloadConfig() {
         try {
@@ -193,10 +202,17 @@ class App {
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         AppendMenuW(menu,MF_STRING,Exit,Text(L"退出",L"Exit"));
         POINT point; GetCursorPos(&point); SetForegroundWindow(window_);
+        menuOpen_ = true;
         UINT action = TrackPopupMenu(menu,TPM_RETURNCMD | TPM_RIGHTBUTTON,point.x,point.y,0,window_,nullptr);
+        menuOpen_ = false;
         DestroyMenu(menu); PostMessageW(window_,WM_NULL,0,0);
         switch (action) {
-        case Toggle: hidden_ = !hidden_; ShowWindow(window_,hidden_ ? SW_HIDE : SW_SHOWNOACTIVATE); break;
+        case Toggle:
+            hidden_ = IsWindowVisible(window_) != FALSE;
+            if (!hidden_) Render();
+            ShowWindow(window_,hidden_ ? SW_HIDE : SW_SHOWNOACTIVATE);
+            if (!hidden_) SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            break;
         case Refresh: RequestRefresh(); break;
         case Settings: OpenSettings(); break;
         case Reload: ReloadConfig(); break;
@@ -204,8 +220,24 @@ class App {
         case Exit: PostMessageW(window_,WM_CLOSE,0,0); break;
         }
     }
+    void PublishPreview() {
+        if (!previewMap_) {
+            std::wstring name = L"Local\\PinPulse.DisplayPreview." + std::to_wstring(reinterpret_cast<UINT_PTR>(window_));
+            previewMap_ = CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,PreviewCapacity,name.c_str());
+            if (previewMap_) previewView_ = static_cast<unsigned char*>(MapViewOfFile(previewMap_,FILE_MAP_WRITE,0,0,PreviewCapacity));
+        }
+        if (!previewView_) return;
+        std::string json = Json{{"values",content_.previewValues},{"templates",content_.previewTemplates},{"dpi",DpiScale()}}.dump();
+        auto sequence = reinterpret_cast<volatile LONG*>(previewView_);
+        InterlockedIncrement(sequence);
+        DWORD length = json.size() <= PreviewCapacity-8 ? static_cast<DWORD>(json.size()) : 0;
+        if (length) std::memcpy(previewView_+8,json.data(),length);
+        std::memcpy(previewView_+4,&length,sizeof(length));
+        InterlockedIncrement(sequence);
+    }
     void Render() {
         if (!window_) return;
+        PublishPreview();
         using namespace Gdiplus;
         float dpi = DpiScale(), padX = 10 * dpi, padY = 4 * dpi;
         int maxWidth = WidthLimit(), maxHeight = Int(config_,"windowMaxHeight",0,0,4000);
@@ -215,18 +247,13 @@ class App {
         int points = Int(config_,"windowFontSize",Int(config_,"taskbarFontSize",10,6,36),6,36);
         bool bold = Bool(config_,"windowFontBold",Bool(config_,"taskbarFontBold",false));
         Font font(family.GetLastStatus() == Ok ? &family : FontFamily::GenericSansSerif(),points * dpi * 96 / 72.0f,bold ? FontStyleBold : FontStyleRegular,UnitPixel);
-        StringFormat format(StringFormat::GenericTypographic());
-        format.SetAlignment(StringAlignmentCenter); format.SetLineAlignment(StringAlignmentCenter);
-        format.SetTrimming(wrap ? StringTrimmingNone : StringTrimmingEllipsisCharacter);
-        format.SetFormatFlags(wrap ? 0 : StringFormatFlagsNoWrap);
+        std::string alignment = String(config_,"windowTextAlignment","center");
         std::wstring text = Wide(content_.text);
         Bitmap measure(1,1,PixelFormat32bppPARGB); Graphics measuring(&measure); measuring.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        RectF textBounds; StringFormat single(&format); single.SetFormatFlags(StringFormatFlagsNoWrap);
-        measuring.MeasureString(text.c_str(),static_cast<int>(text.size()),&font,PointF(0,0),&single,&textBounds);
-        int width = std::max(static_cast<int>(80*dpi),static_cast<int>(std::ceil(textBounds.Width + padX*2 + 8*dpi)));
-        if (maxWidth > 0) width = std::min(width,std::max(80,maxWidth));
-        if (wrap) measuring.MeasureString(text.c_str(),static_cast<int>(text.size()),&font,RectF(0,0,std::max(1.0f,width-padX*2),10000),&format,&textBounds);
-        float textHeight = text.empty() ? 0 : std::ceil(textBounds.Height);
+        TextLayout textLayout = MeasureDisplayText(measuring,font,text,content_.wrapItems,Wide(DecodeEscapes(String(config_,"itemSeparator","   "))),dpi,maxWidth,maxHeight,wrap,alignment,content_.gridRows);
+        text = textLayout.text;
+        int width = textLayout.width;
+        float textHeight = textLayout.textHeight;
         MONITORINFO monitor{sizeof(monitor)}; GetMonitorInfoW(MonitorFromWindow(window_,MONITOR_DEFAULTTONEAREST),&monitor);
         float imageWidth = 0, imageHeight = 0;
         for (const auto& image : content_.images) { imageWidth = std::max(imageWidth,static_cast<float>(image->bitmap->GetWidth())); imageHeight += image->bitmap->GetHeight(); }
@@ -254,8 +281,7 @@ class App {
                 SolidBrush background(Color(ParseColor(String(config_,"windowBackgroundColor","#FFFFFF"),RGB(255,255,255)))); graphics.FillRectangle(&background,0,0,width,height);
             }
             SolidBrush brush(Color(error_ ? RGB(190,30,30) : ParseColor(String(config_,"windowFontColor","#000000"),RGB(0,0,0))));
-            if (wrap && maxHeight > 0) format.SetLineAlignment(StringAlignmentNear);
-            if (!text.empty()) graphics.DrawString(text.c_str(),static_cast<int>(text.size()),&font,RectF(padX,padY,std::max(1.0f,width-padX*2),content_.images.empty() ? height-padY*2 : textHeight),&format,&brush);
+            if (!text.empty()) DrawDisplayText(graphics,font,brush,textLayout,RectF(padX,padY,std::max(1.0f,width-padX*2),content_.images.empty() ? height-padY*2 : textHeight),alignment,wrap,wrap && maxHeight > 0);
             float y = padY+textHeight;
             for (const auto& image : content_.images) {
                 float w = image->bitmap->GetWidth()*scale, h = image->bitmap->GetHeight()*scale;
@@ -276,15 +302,23 @@ class App {
                 graphics.DrawImage(&high,Rect(0,0,width,height));
             }
             previous = SelectObject(memory,dib);
-            RECT current; GetWindowRect(window_,&current); POINT position{current.left,current.top}, source{}; SIZE size{width,height};
+            RECT current; GetWindowRect(window_,&current);
+            // Keep the window on-screen while allowing intentional placement over the taskbar.
+            const RECT& screenBounds = monitor.rcMonitor;
+            POINT position{
+                std::clamp(current.left,screenBounds.left,std::max(screenBounds.left,screenBounds.right-width)),
+                std::clamp(current.top,screenBounds.top,std::max(screenBounds.top,screenBounds.bottom-height))
+            }, source{};
+            SIZE size{width,height};
             BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
             if (!UpdateLayeredWindow(window_,screen,&position,&size,memory,&source,0,&blend,ULW_ALPHA)) Log(directory_,"UpdateLayeredWindow failed");
         }
         if (previous) SelectObject(memory,previous);
         if (dib) DeleteObject(dib); if (memory) DeleteDC(memory); ReleaseDC(nullptr,screen);
+        EnsureTopmost();
     }
     LRESULT Message(UINT message, WPARAM wparam, LPARAM lparam) {
-        if (message == taskbarCreated_) { AddTrayIcon(); return 0; }
+        if (message == taskbarCreated_) { AddTrayIcon(); EnsureTopmost(); return 0; }
         if (message == configChanged_) { ReloadConfig(); return 0; }
         switch (message) {
         case DataReady: { std::unique_ptr<Update> update(reinterpret_cast<Update*>(lparam)); Accept(*update); return 0; }
@@ -300,13 +334,16 @@ class App {
             auto rect = reinterpret_cast<RECT*>(lparam);
             SetWindowPos(window_,nullptr,rect->left,rect->top,0,0,SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); Render(); return 0;
         }
-        case WM_EXITSIZEMOVE: SavePosition(); return 0;
+        case WM_EXITSIZEMOVE: Render(); SavePosition(); return 0;
+        case WM_DISPLAYCHANGE: Render(); return 0;
+        case WM_SETTINGCHANGE: if (wparam == SPI_SETWORKAREA) Render(); return 0;
         case WM_MOVE: if (!smoke_) SetTimer(window_,PositionTimer,500,nullptr); return 0;
         case WM_TIMER:
             if (wparam == RefreshTimer) RequestRefresh();
             else if (wparam == PositionTimer) { KillTimer(window_,PositionTimer); SavePosition(); }
             else if (wparam == SettingsTimer) CheckSettings();
             else if (wparam == SmokeTimer) PostMessageW(window_,WM_CLOSE,0,0);
+            else if (wparam == VisibilityTimer) EnsureTopmost();
             return 0;
         case WM_CLOSE:
             if (!stopping_) { stopping_ = true; StopWorker(); DestroyWindow(window_); }
@@ -335,6 +372,8 @@ public:
         if (worker_.joinable()) StopWorker();
         if (trayVisible_) Shell_NotifyIconW(NIM_DELETE,&tray_);
         if (settingsProcess_) CloseHandle(settingsProcess_);
+        if (previewView_) UnmapViewOfFile(previewView_);
+        if (previewMap_) CloseHandle(previewMap_);
         if (icon_) DestroyIcon(icon_);
     }
     int Run(HINSTANCE instance) {
@@ -349,6 +388,9 @@ public:
         window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,type.lpszClassName,L"PinPulse",WS_POPUP,x,y,320,34,nullptr,nullptr,instance,this);
         if (!window_) throw std::runtime_error("Cannot create window");
         content_.text = "BTC --   ETH --"; Render(); AddTrayIcon(); ShowWindow(window_,SW_SHOWNOACTIVATE);
+        // The first ShowWindow can be overridden by a launcher's SW_HIDE startup flag.
+        if (!smoke_ && !IsWindowVisible(window_)) ShowWindow(window_,SW_SHOWNOACTIVATE);
+        EnsureTopmost(); SetTimer(window_,VisibilityTimer,2000,nullptr);
         if (!smoke_) { try { SyncStartup(Bool(config_,"startWithWindows",false),executable_); } catch (const std::exception& ex) { Log(directory_,ex.what()); } }
         StartWorker(); RequestRefresh(); SetTimer(window_,RefreshTimer,PollSeconds(config_)*1000,nullptr);
         if (smoke_) SetTimer(window_,SmokeTimer,6000,nullptr);

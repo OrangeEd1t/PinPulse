@@ -10,6 +10,8 @@ namespace PinPulse
         public string Text = "";
         public string RawResponse = "";
         public readonly List<byte[]> Images = new List<byte[]>();
+        public readonly List<string> WrapItems = new List<string>();
+        public readonly List<List<string>> GridRows = new List<List<string>>();
 
         internal static Bitmap DecodeImage(byte[] bytes)
         {

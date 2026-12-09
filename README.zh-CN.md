@@ -15,6 +15,7 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 - 支持中文和英文界面
 - Windows 和 macOS 均支持登录时启动
 - Windows 提供可视化设置窗口，可编辑并测试监控项
+- Windows 可选显示 CPU、内存、GPU 使用率、已用内存/显存及温度，支持仅显示硬件指标
 
 ## 快速开始
 
@@ -65,9 +66,12 @@ Windows 操作方式：
 - 右键单击系统托盘图标，可显示/隐藏窗口、立即刷新、打开设置、打开配置目录或退出。
 - 双击托盘图标可打开设置。
 - **通用**页用于设置语言、开机启动和默认刷新/超时。
-- **显示内容**页用于设置整体显示格式、模板和项间分隔。
-- **窗口样式**页用于设置尺寸、换行、字体和背景；条件选项按需显示。
+- **显示设置**页集中设置布局、最大宽度、字体和背景，右侧保持文字预览可见。未限制宽度时随内容调整；限制后超宽自动换行，高度随内容增长。从托盘打开设置时，预览读取主程序当前监控数据，并使用相同的 DPI 和排版规则；尚无读数或修改模板的项使用示例数据。布局与样式保存后应用到悬浮窗。
+- 布局可选**横向排列**、**每项一行**或**自定义分行**；项间分隔可直接选择空格、竖线或自定义文本。
+- 自定义分行中可拖动 API 项、硬件指标及时间/日期/数量字段。编辑区字段等大排列；普通分行显示按列统一宽度，预览与悬浮窗保持一致。所有字段均可“移除所选字段”，与启用状态无关；移除只影响显示，可通过“添加内容”恢复。删除行会合并内容，新启用且未主动移除的项自动追加。
+- 整体模板放在高级选项中，支持 Enter 和“插入换行”按钮；手动分行始终保留，自动换行优先在完整监控项之间发生。
 - **监控项**页用于新增、复制、排序、启用、测试和编辑数据源。
+- **硬件监控**页可分别勾选使用率、内存容量和温度，设置 1～60 秒采样间隔及温度数据源；保存后生效。
 
 ### macOS
 
@@ -137,16 +141,21 @@ open dist/macos/PinPulse.app
 | `requestTimeoutSeconds` | 默认请求超时，范围为 3～120 秒 |
 | `displayTemplate` | 最终显示格式；通过 Windows 设置保存时必须包含 `{items}` |
 | `itemSeparator` | 各监控项结果之间的分隔文本；支持 `\n`、`\t` 转义 |
+| `displayRows` | Windows 文字分行布局，可省略；每行是字段引用数组，例如 `[["item:btc","item:eth"],["hardware:cpuUsage","time"]]` |
+| `displayExcludedFields` | Windows 主动移除的字段引用数组，例如 `["item:btc","hardware:gpuUsage"]`；切换布局或重新启用时仍保留移除结果 |
 | `startWithWindows` | 在两个平台上控制登录时启动；为兼容既有配置而保留了这个历史字段名 |
 | `windowMaxWidth` | Windows 最大宽度（像素）；`0` 表示随内容自动调整，达到上限后按换行设置换行或裁切 |
-| `windowMaxHeight` | 最大高度（像素）；`0` 表示自动高度，换行后超出上限的内容会被裁切 |
+| `windowMaxHeight` | 兼容手动配置的最大高度（像素）；`0` 表示自动高度，超出上限的内容会被裁切。通过 Windows 设置保存时重置为 `0` |
 | `windowFontFamily` / `windowFontSize` / `windowFontColor` / `windowFontBold` | 悬浮窗字体设置 |
-| `windowTextWrap` | 是否允许多行换行 |
+| `windowTextWrap` | 兼容手动配置的自动换行开关；关闭后仍保留主动分行。通过 Windows 设置保存时启用 |
+| `windowTextAlignment` | 文字对齐方式：`left` 左对齐、`center` 居中（默认）、`right` 右对齐 |
 | `windowBackgroundColor` | `#RRGGBB` 格式的背景颜色 |
 | `windowBackgroundTransparent` | 为 `true` 时使用透明背景 |
 | `windowLeft` / `windowTop` | 窗口位置；拖动窗口后由程序自动维护 |
 
 整体显示模板支持 `{items}`、`{count}`、`{date}` 和 `{time}`。日期格式为 `yyyy-MM-dd`，时间格式为 `HH:mm:ss`。
+
+`displayRows` 中 API 项使用 `item:<id>`，硬件指标使用 `hardware:<指标键>`，也支持 `time`、`date`、`count`。`itemSeparator` 用于行内分隔，`{items}` 接收所有行；无效/停用引用不产生空白行，未分配且未主动移除的启用项追加在末行之后。省略此字段时保持旧版拼接方式。图片仍显示在文字下方，macOS 暂不使用此布局字段。
 
 示例：
 
@@ -157,6 +166,28 @@ open dist/macos/PinPulse.app
 ```json
 "displayTemplate": "共 {count} 项\n{items}"
 ```
+
+### 硬件监控（Windows）
+
+所有硬件指标默认关闭，在设置中按需勾选。结果追加到 API 数据后，沿用 `itemSeparator`、`displayTemplate` 和窗口样式；`{count}` 包含选中的硬件指标。允许禁用全部 API 项或使用 `"items": []`，仅显示本地硬件数据。
+
+`hardware` 对象支持以下字段，完整默认值见 [`config.example.json`](config.example.json)：
+
+| 字段 | 作用 |
+| --- | --- |
+| `cpuUsage` / `gpuUsage` / `memoryUsage` | CPU、GPU、物理内存使用率（%） |
+| `memoryUsed` | 已用 / 总物理内存（GiB） |
+| `gpuMemoryUsed` | 所有显卡的已用专用显存之和（GiB），不包含共享系统内存 |
+| `networkUpload` / `networkDownload` | 网络实时上行 / 下行速率；独立开关，默认关闭，以 B/s、K/s、M/s、G/s 简写显示，按 1024 换算 |
+| `cpuTemperature` / `gpuTemperature` / `memoryTemperature` | CPU、GPU、内存温度（°C） |
+| `refreshSeconds` | 硬件采样间隔，1～60 秒，默认 2 秒；不改变 API 项各自的请求间隔 |
+| `sensorUrl` | LibreHardwareMonitor Web 服务器的 JSON 地址，默认 `http://127.0.0.1:8085/data.json` |
+
+CPU 和内存数据通过 Windows API 读取，GPU 使用率/显存通过 Windows 性能计数器读取，无需额外软件。CPU 使用率需要两次采样；GPU 使用率先汇总同一引擎的各进程，再取所有显卡中最忙的引擎，范围为 0～100%。硬件刷新沿用后台工作线程，网络请求耗时可能使实际显示更新推迟。
+
+上下行速率汇总 Windows `Network Interface` 性能计数器中的网络接口，按相邻采样间的字节变化计算，首次采样显示 `--`。这是实时传输速率，不是累计流量；使用硬件刷新间隔，无需温度数据源。多个网络接口同时工作时显示合计，包含系统公开的虚拟网络接口。
+
+温度需另行运行 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)，在其 Options 菜单中开启 Web 服务器，然后填写对应的 `/data.json` 地址。PinPulse 只读取数据，不安装驱动或自动启动该软件。传感器按 CPU、GPU、内存标识分类，同类取最高温度；内存温度还需硬件提供对应传感器。数据源无法连接、驱动不支持或没有传感器时显示 `--`，不沿用过期温度。接口支持数值型 `RawValue`，也兼容旧版带 °C 的 `Value` 文本（[接口实现](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)）。macOS 暂未接入硬件监控。
 
 ### 监控项字段
 
@@ -229,6 +260,7 @@ PinPulse/
 ├── native/
 │   ├── WinMain.cpp              原生入口、悬浮窗、托盘、设置子进程
 │   ├── Core.cpp / Core.h        配置、HTTP、缓存、图片和模板
+│   ├── HardwareMonitor.cpp      Windows 硬件采样和温度数据解析
 │   └── vendor/                  固定版本 JSON 库及 MIT 许可证
 ├── src/
 │   ├── Program.cs               设置程序入口、托管版本入口
@@ -236,6 +268,7 @@ PinPulse/
 │   ├── SettingsForm.cs          Windows 设置界面和监控项测试
 │   ├── AppConfig.cs             配置读取、校验、迁移和类型默认值
 │   ├── MonitorService.cs        HTTP 请求、监控项调度/缓存、结果组合
+│   ├── HardwareMonitor.cs       托管版硬件采样和共享硬件配置
 │   ├── JsonTemplateRenderer.cs  JSON 路径求值和格式化
 │   ├── Localization.cs          Windows 中英文界面文本
 │   └── StartupManager.cs        Windows 启动文件夹快捷方式管理

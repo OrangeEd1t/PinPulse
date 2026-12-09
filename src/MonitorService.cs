@@ -12,6 +12,7 @@ namespace PinPulse
     internal sealed class MonitorService
     {
         private readonly Dictionary<string, CachedApiItem> cachedItems = new Dictionary<string, CachedApiItem>(StringComparer.OrdinalIgnoreCase);
+        private readonly HardwareMonitor hardwareMonitor = new HardwareMonitor();
 
         public Task<MonitorContent> FetchAsync(AppConfig config)
         {
@@ -23,7 +24,7 @@ namespace PinPulse
 
         private const int MaxResponseBytes = 10 * 1024 * 1024;
 
-        private static byte[] DownloadBytes(ApiItemConfig item, int fallbackTimeoutSeconds, out string contentType)
+        internal static byte[] DownloadBytes(ApiItemConfig item, int fallbackTimeoutSeconds, out string contentType)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             int timeoutSeconds = item.TimeoutSeconds > 0 ? item.TimeoutSeconds : fallbackTimeoutSeconds;
@@ -89,6 +90,7 @@ namespace PinPulse
             MonitorContent result = new MonitorContent();
             DateTime now = DateTime.Now;
             List<ApiItemConfig> items = config.Items;
+            List<string> layoutKeys = new List<string>();
             HashSet<string> activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < items.Count; i++)
             {
@@ -127,13 +129,16 @@ namespace PinPulse
                             cachedItems[id] = cached;
                             hasCache = true;
                         }
+                        // Hardware can poll faster than API items. Rate-limit failed API attempts too.
+                        cached.LastFetched = now;
                     }
                 }
 
                 if (hasCache && cached != null && cached.Content != null)
                 {
                     parts.Add(cached.Content.Text);
-                    result.Images.AddRange(cached.Content.Images);
+                    layoutKeys.Add("item:" + id);
+                    if (!config.IsDisplayFieldExcluded("item:" + id)) result.Images.AddRange(cached.Content.Images);
                 }
             }
 
@@ -145,13 +150,16 @@ namespace PinPulse
                 foreach (string id in removed) cachedItems.Remove(id);
             }
 
+            parts.AddRange(hardwareMonitor.Read(config));
+            foreach (string key in HardwareConfig.Metrics)
+                if (config.Hardware.IsEnabled(key)) layoutKeys.Add("hardware:" + key);
             if (parts.Count == 0)
             {
                 throw new InvalidOperationException(Localization.Text(config, "ApiResponseNoItems"));
             }
 
-            string joinedItems = String.Join(AppConfig.DecodeTextEscapes(config.ItemSeparator), parts.ToArray());
-            result.Text = RenderDisplayTemplate(config.DisplayTemplate, joinedItems, parts.Count, now);
+            result.Text = DisplayLayout.Render(config.DisplayTemplate, config.ItemSeparator, config.DisplayRows, layoutKeys, parts, now, config.DisplayExcludedFields, result.GridRows);
+            for (int i = 0; i < parts.Count; i++) if (!config.IsDisplayFieldExcluded(layoutKeys[i])) result.WrapItems.Add(parts[i]);
             return result;
         }
 
@@ -261,20 +269,6 @@ namespace PinPulse
                 rawResponse = ex.Message;
                 return item.DisplayName(0) + " ERR";
             }
-        }
-
-        private static string RenderDisplayTemplate(string template, string items, int count, DateTime now)
-        {
-            if (String.IsNullOrEmpty(template))
-            {
-                return items;
-            }
-
-            return AppConfig.DecodeTextEscapes(template)
-                .Replace("{items}", items)
-                .Replace("{count}", count.ToString())
-                .Replace("{date}", now.ToString("yyyy-MM-dd"))
-                .Replace("{time}", now.ToString("HH:mm:ss"));
         }
 
         private static void ApplyHeader(HttpWebRequest request, string key, string value)

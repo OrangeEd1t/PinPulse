@@ -18,6 +18,8 @@ namespace PinPulse
         public int RequestTimeoutSeconds;
         public string DisplayTemplate;
         public string ItemSeparator;
+        public List<List<string>> DisplayRows = new List<List<string>>();
+        public List<string> DisplayExcludedFields = new List<string>();
         public bool StartWithWindows;
         public bool ShowTaskbarWindow;
         public string TaskbarAnchor;
@@ -28,6 +30,7 @@ namespace PinPulse
         public string TaskbarFontFamily;
         public int TaskbarFontSize;
         public bool TaskbarFontBold;
+        public string WindowTextAlignment;
         public string WindowFontColor;
         public bool WindowTextWrap;
         public string WindowBackgroundColor;
@@ -36,6 +39,7 @@ namespace PinPulse
         public int WindowTop;
         public List<string> Symbols;
         public List<ApiItemConfig> Items;
+        public HardwareConfig Hardware = new HardwareConfig();
 
         public static string ConfigFileName = "config.json";
 
@@ -58,6 +62,7 @@ namespace PinPulse
             TaskbarFontFamily = "Microsoft YaHei UI";
             TaskbarFontSize = 10;
             TaskbarFontBold = false;
+            WindowTextAlignment = "center";
             WindowFontColor = "#000000";
             WindowTextWrap = true;
             WindowBackgroundColor = "#FFFFFF";
@@ -97,7 +102,26 @@ namespace PinPulse
                 config.RequestTimeoutSeconds = Clamp(GetInt(root, "requestTimeoutSeconds", config.RequestTimeoutSeconds), 3, 120);
                 config.DisplayTemplate = GetString(root, "displayTemplate", config.DisplayTemplate);
                 config.ItemSeparator = GetString(root, "itemSeparator", config.ItemSeparator);
+                object excludedValue;
+                if (root.TryGetValue("displayExcludedFields", out excludedValue) && excludedValue is object[])
+                    foreach (object field in (object[])excludedValue)
+                        if (field is string) config.DisplayExcludedFields.Add((string)field);
+                object rowsValue;
+                if (root.TryGetValue("displayRows", out rowsValue))
+                {
+                    object[] rows = rowsValue as object[];
+                    if (rows != null) foreach (object rowValue in rows)
+                    {
+                        object[] row = rowValue as object[];
+                        if (row == null) continue;
+                        List<string> fields = new List<string>();
+                        foreach (object field in row) if (field is string) fields.Add((string)field);
+                        config.DisplayRows.Add(fields);
+                    }
+                }
                 config.StartWithWindows = GetBool(root, "startWithWindows", config.StartWithWindows);
+                object hardware;
+                if (root.TryGetValue("hardware", out hardware)) config.Hardware = HardwareConfig.FromDictionary(hardware as Dictionary<string, object>);
                 config.ShowTaskbarWindow = GetBool(root, "showTaskbarWindow", config.ShowTaskbarWindow);
                 config.TaskbarAnchor = NormalizeAnchor(GetString(root, "taskbarAnchor", config.TaskbarAnchor));
                 config.TaskbarOffsetX = Clamp(GetInt(root, "taskbarOffsetX", config.TaskbarOffsetX), -4000, 4000);
@@ -113,6 +137,7 @@ namespace PinPulse
                 config.TaskbarFontSize = Clamp(GetInt(root, "windowFontSize", GetInt(root, "taskbarFontSize", config.TaskbarFontSize)), 6, 36);
                 config.WindowFontColor = NormalizeColorHex(GetString(root, "windowFontColor", config.WindowFontColor), config.WindowFontColor);
                 config.TaskbarFontBold = GetBool(root, "windowFontBold", GetBool(root, "taskbarFontBold", config.TaskbarFontBold));
+                config.WindowTextAlignment = NormalizeTextAlignment(GetString(root, "windowTextAlignment", config.WindowTextAlignment));
                 config.WindowTextWrap = GetBool(root, "windowTextWrap", GetBool(root, "taskbarTextWrap", config.WindowTextWrap));
                 config.WindowBackgroundColor = NormalizeColorHex(GetString(root, "windowBackgroundColor", GetString(root, "taskbarBackgroundColor", config.WindowBackgroundColor)), config.WindowBackgroundColor);
                 config.WindowBackgroundTransparent = GetBool(root, "windowBackgroundTransparent", GetBool(root, "taskbarBackgroundTransparent", config.WindowBackgroundTransparent));
@@ -146,12 +171,12 @@ namespace PinPulse
                 }
 
                 List<ApiItemConfig> items = ReadItems(root, "items");
-                if (items.Count == 0)
+                if (items.Count == 0 && !root.ContainsKey("items"))
                 {
                     items = ReadItems(root, "apiItems");
                 }
 
-                if (items.Count > 0)
+                if (items.Count > 0 || (root.ContainsKey("items") && root["items"] is object[]))
                 {
                     config.Items = items;
                 }
@@ -177,12 +202,16 @@ namespace PinPulse
             root["requestTimeoutSeconds"] = RequestTimeoutSeconds;
             root["displayTemplate"] = String.IsNullOrEmpty(DisplayTemplate) ? "{items}" : DisplayTemplate;
             root["itemSeparator"] = ItemSeparator;
+            if (DisplayRows.Count > 0) root["displayRows"] = DisplayRows;
+            if (DisplayExcludedFields.Count > 0) root["displayExcludedFields"] = DisplayExcludedFields;
             root["startWithWindows"] = StartWithWindows;
+            root["hardware"] = Hardware.ToDictionary();
             root["windowMaxWidth"] = TaskbarMaxWidth <= 0 ? 0 : Clamp(TaskbarMaxWidth, 80, 4000);
             root["windowMaxHeight"] = WindowMaxHeight <= 0 ? 0 : Clamp(WindowMaxHeight, 28, 4000);
             root["windowFontFamily"] = String.IsNullOrWhiteSpace(TaskbarFontFamily) ? "Microsoft YaHei UI" : TaskbarFontFamily;
             root["windowFontSize"] = Clamp(TaskbarFontSize, 6, 36);
             root["windowFontBold"] = TaskbarFontBold;
+            root["windowTextAlignment"] = NormalizeTextAlignment(WindowTextAlignment);
             root["windowFontColor"] = NormalizeColorHex(WindowFontColor, "#000000");
             root["windowTextWrap"] = WindowTextWrap;
             root["windowBackgroundColor"] = NormalizeColorHex(WindowBackgroundColor, "#FFFFFF");
@@ -193,7 +222,7 @@ namespace PinPulse
                 root["windowTop"] = Clamp(WindowTop, -32000, 32000);
             }
 
-            if (Items != null && Items.Count > 0)
+            if (Items != null)
             {
                 ArrayList items = new ArrayList();
                 foreach (ApiItemConfig item in Items)
@@ -207,6 +236,17 @@ namespace PinPulse
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             string json = serializer.Serialize(root);
             File.WriteAllText(path, PrettyJson(json));
+        }
+
+        internal bool IsDisplayFieldExcluded(string key)
+        {
+            return DisplayExcludedFields.Exists(delegate(string field) { return String.Equals(field, key, StringComparison.OrdinalIgnoreCase); });
+        }
+
+        internal static string NormalizeTextAlignment(string value)
+        {
+            value = (value ?? "").Trim().ToLowerInvariant();
+            return value == "left" || value == "right" ? value : "center";
         }
 
         public string ItemsToJson()
@@ -467,6 +507,7 @@ namespace PinPulse
         public int GetPollIntervalSeconds()
         {
             int seconds = RefreshSeconds;
+            if (Hardware.AnyEnabled) seconds = Math.Min(seconds, Math.Max(1, Math.Min(60, Hardware.RefreshSeconds)));
             if (Items != null)
             {
                 foreach (ApiItemConfig item in Items)

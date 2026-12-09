@@ -35,6 +35,9 @@ namespace PinPulse
         private readonly List<RectangleF> imageBounds = new List<RectangleF>();
         private int textHeight;
         private string displayText = "BTC --   ETH --";
+        private readonly List<string> wrapItems = new List<string>();
+        private readonly List<List<string>> gridRows = new List<List<string>>();
+        private DisplayTextLayout measuredText;
         private Color displayColor = Color.Black;
         private bool displayIsError;
         private Color windowBackgroundColor = Color.White;
@@ -211,11 +214,27 @@ namespace PinPulse
                 displayImages.AddRange(decoded);
                 displayImageSources.AddRange(content.Images);
             }
+            bool sameWrapItems = wrapItems.Count == content.WrapItems.Count;
+            for (int i = 0; sameWrapItems && i < wrapItems.Count; i++) sameWrapItems = wrapItems[i] == content.WrapItems[i];
+            if (!sameWrapItems) { wrapItems.Clear(); wrapItems.AddRange(content.WrapItems); renderDirty = true; }
+            bool sameRows = gridRows.Count == content.GridRows.Count;
+            for (int r = 0; sameRows && r < gridRows.Count; r++)
+            {
+                sameRows = gridRows[r].Count == content.GridRows[r].Count;
+                for (int c = 0; sameRows && c < gridRows[r].Count; c++) sameRows = gridRows[r][c] == content.GridRows[r][c];
+            }
+            if (!sameRows)
+            {
+                gridRows.Clear(); foreach (List<string> row in content.GridRows) gridRows.Add(new List<string>(row));
+                renderDirty = true;
+            }
             UpdateText(content.Text, false);
         }
 
         public void SetText(string text, bool isError)
         {
+            if (wrapItems.Count > 0) { wrapItems.Clear(); renderDirty = true; }
+            if (gridRows.Count > 0) { gridRows.Clear(); renderDirty = true; }
             if (displayImages.Count > 0) ClearImages();
             UpdateText(text, isError);
         }
@@ -597,28 +616,10 @@ namespace PinPulse
             using (Graphics graphics = Graphics.FromImage(bitmap))
             {
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                using (StringFormat singleLineFormat = CreateDisplayStringFormat(false))
-                {
-                    SizeF singleLineSize = graphics.MeasureString(displayText, Font, Int32.MaxValue, singleLineFormat);
-                    int singleLineWidth = (int)Math.Ceiling(singleLineSize.Width);
-
-                    int naturalWidth = Math.Max(80, singleLineWidth + Padding.Horizontal + 8);
-                    targetWidth = maxWidth > 0 ? Math.Min(naturalWidth, maxWidth) : naturalWidth;
-
-                    if (windowTextWrap)
-                    {
-                        int textAreaWidth = Math.Max(1, targetWidth - Padding.Horizontal);
-                        using (StringFormat wrapFormat = CreateDisplayStringFormat(true))
-                        {
-                            SizeF wrappedSize = graphics.MeasureString(displayText, Font, new SizeF(textAreaWidth, 10000F), wrapFormat);
-                            targetHeight = (int)Math.Ceiling(wrappedSize.Height);
-                        }
-                    }
-                    else
-                    {
-                        targetHeight = (int)Math.Ceiling(singleLineSize.Height);
-                    }
-                }
+                measuredText = DisplayTextLayout.Measure(graphics, Font, displayText, wrapItems,
+                    AppConfig.DecodeTextEscapes(config.ItemSeparator), 1, maxWidth, maxHeight, windowTextWrap, config.WindowTextAlignment, gridRows);
+                targetWidth = measuredText.Width;
+                targetHeight = (int)Math.Ceiling(measuredText.TextHeight);
             }
 
             imageBounds.Clear();
@@ -694,21 +695,15 @@ namespace PinPulse
                         }
                     }
 
-                    using (StringFormat format = CreateDisplayStringFormat(windowTextWrap))
                     using (Brush brush = new SolidBrush(displayColor))
                     {
-                        if (windowTextWrap && maxHeight > 0)
-                        {
-                            format.LineAlignment = StringAlignment.Near;
-                        }
-
                         RectangleF rect = new RectangleF(
                             Padding.Left,
                             Padding.Top,
                             Math.Max(1, Width - Padding.Horizontal),
                             Math.Max(1, displayImages.Count > 0 ? textHeight : Height - Padding.Vertical));
                         if (displayImages.Count == 0 || textHeight > 0)
-                            graphics.DrawString(displayText, Font, brush, rect, format);
+                            measuredText.Draw(graphics, Font, brush, rect, config.WindowTextAlignment, windowTextWrap, windowTextWrap && maxHeight > 0);
                     }
                 }
 
@@ -799,20 +794,6 @@ namespace PinPulse
             }
 
             return text.Substring(0, 60) + "...";
-        }
-
-        private static StringFormat CreateDisplayStringFormat(bool wrap)
-        {
-            StringFormat format = new StringFormat(StringFormat.GenericTypographic);
-            format.Alignment = StringAlignment.Center;
-            format.LineAlignment = StringAlignment.Center;
-            format.Trimming = wrap ? StringTrimming.None : StringTrimming.EllipsisCharacter;
-            if (!wrap)
-            {
-                format.FormatFlags |= StringFormatFlags.NoWrap;
-            }
-
-            return format;
         }
 
         private static int Clamp(int value, int min, int max)
