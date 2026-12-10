@@ -8,6 +8,8 @@ namespace PinPulse
     internal sealed partial class SettingsForm
     {
         private GroupBox displayGroup;
+        private GroupBox displayModeGroup;
+        private ComboBox windowDisplayModeComboBox;
         private ComboBox displayFormatComboBox;
         private TextBox displayTemplateTextBox;
         private Button insertItemsButton, insertTimeButton, insertDateButton, insertCountButton;
@@ -48,9 +50,18 @@ namespace PinPulse
             editorViewport.SetBounds(8, 0, 522, 532);
             displayEditorScroll = editorViewport.Content;
             page.Controls.Add(editorViewport);
+            displayModeGroup = AddGroup(displayEditorScroll, D("WindowDisplayMode"), 6, 4, 498, 142);
+            windowDisplayModeComboBox = new WheelSafeComboBox();
+            windowDisplayModeComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            windowDisplayModeComboBox.SetBounds(14, 36, 466, 24);
+            windowDisplayModeComboBox.Items.AddRange(new object[] { D("WindowModeFloating"), D("WindowModeTaskbar") });
+            windowDisplayModeComboBox.SelectedIndex = Config.WindowDisplayMode == "taskbar" ? 1 : 0;
+            displayModeGroup.Controls.Add(windowDisplayModeComboBox);
+            AddHint(displayModeGroup, D("WindowDisplayModeHint"), 14, 78, 466).Height = 52;
             displayGroup = AddGroup(displayEditorScroll, D("LayoutTitle"), 6, 4, 498, 280);
+            displayGroup.Top = displayModeGroup.Bottom + 12;
             layoutButtons = new DisplayEditorSurface { BackColor = SettingsTheme.SurfaceVariant, BorderColor = Color.Empty };
-            layoutButtons.SetBounds(14, 34, 466, 40);
+            layoutButtons.SetBounds(14, 36, 466, 40);
             displayGroup.Controls.Add(layoutButtons);
             string[] modes = { "LayoutHorizontal", "LayoutVertical", "LayoutRows" };
             for (int i = 0; i < modes.Length; i++)
@@ -319,9 +330,9 @@ namespace PinPulse
             {
                 group.Left = displayGroup.Left; group.Width = displayGroup.Width;
             }
-            windowSizeGroup.Top = displayGroup.Bottom + S(12);
-            windowAppearanceGroup.Top = windowSizeGroup.Bottom + S(12);
-            windowBackgroundGroup.Top = windowAppearanceGroup.Bottom + S(12);
+            windowSizeGroup.Top = displayGroup.Bottom + S(SettingsTheme.CardGap);
+            windowAppearanceGroup.Top = windowSizeGroup.Bottom + S(SettingsTheme.CardGap);
+            windowBackgroundGroup.Top = windowAppearanceGroup.Bottom + S(SettingsTheme.CardGap);
             displayEditorScroll.AutoScrollMinSize = new Size(0, windowBackgroundGroup.Bottom + S(14) - displayEditorScroll.AutoScrollPosition.Y);
         }
 

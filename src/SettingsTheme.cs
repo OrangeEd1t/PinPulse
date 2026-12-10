@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace PinPulse
 {
-    // Shared Material-inspired surfaces and interaction colors for the settings UI.
+    // All settings surfaces use these semantic colors and dimensions.
     internal static class SettingsTheme
     {
         internal static readonly Color Canvas = Color.FromArgb(248, 247, 251);
@@ -21,6 +21,34 @@ namespace PinPulse
         internal static readonly Color Outline = Color.FromArgb(229, 225, 235);
         internal static readonly Color Disabled = Color.FromArgb(169, 163, 178);
         internal static readonly Color Danger = Color.FromArgb(179, 65, 77);
+        internal static readonly Color Hover = Color.FromArgb(240, 236, 246);
+        internal static readonly Color FocusSurface = Color.FromArgb(253, 251, 255);
+        internal static readonly Color DisabledSurface = Color.FromArgb(246, 245, 248);
+        internal static readonly Color OutlineHover = Color.FromArgb(204, 194, 221);
+        internal static readonly Color DisabledOutline = Color.FromArgb(238, 235, 242);
+        internal static readonly Color SelectionHover = Color.FromArgb(220, 207, 240);
+        internal static readonly Color DangerSurface = Color.FromArgb(255, 245, 246);
+        internal static readonly Color DangerHover = Color.FromArgb(250, 224, 229);
+        internal static readonly Color DangerOutline = Color.FromArgb(235, 205, 211);
+        internal static readonly Color Checkerboard = Color.FromArgb(236, 233, 242);
+        internal static readonly Color Warning = Color.FromArgb(180, 83, 9);
+        internal static readonly Color ScrollThumb = Color.FromArgb(185, 174, 203);
+        internal const int ControlRadius = 9, CardRadius = 14, CardGap = 12;
+
+        internal static float Scale(Graphics g, Font font)
+        {
+            return Math.Max(g.DpiX / 96F, font.Size / 9F);
+        }
+
+        internal static void ButtonColors(bool enabled, bool active, bool primary, bool danger,
+            out Color fill, out Color edge, out Color ink)
+        {
+            fill = primary ? active ? PrimaryHover : Primary : danger ? active ? DangerHover : DangerSurface :
+                active ? SelectionHover : Selection;
+            edge = danger ? DangerOutline : Color.Empty;
+            ink = primary ? Color.White : danger ? Danger : Primary;
+            if (!enabled) { fill = DisabledSurface; edge = DisabledOutline; ink = Disabled; }
+        }
 
         internal static void DrawSurface(Graphics g, Size size, Color fill, Color edge, float radius, float scale)
         {
@@ -32,6 +60,26 @@ namespace PinPulse
                 if (!edge.IsEmpty) using (Pen pen = new Pen(edge, stroke)) g.DrawPath(pen, path);
             }
         }
+    }
+
+    internal sealed class SettingsColorSwatch : Panel
+    {
+        internal SettingsColorSwatch()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Parent == null ? SettingsTheme.Surface : Parent.BackColor);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            SettingsTheme.DrawSurface(e.Graphics, Size, Enabled ? BackColor : SettingsTheme.DisabledSurface,
+                SettingsTheme.OutlineHover, SettingsTheme.ControlRadius, SettingsTheme.Scale(e.Graphics, Font));
+        }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
     }
 
     // Deriving from the native controls preserves keyboard, focus and accessibility behavior.
@@ -64,15 +112,17 @@ namespace PinPulse
             Graphics g = e.Graphics;
             Color background = NavigationIndex >= 0 ? SettingsTheme.Sidebar : Parent == null ? SettingsTheme.Canvas : Parent.BackColor;
             g.Clear(background); g.SmoothingMode = SmoothingMode.AntiAlias;
-            float scale = Math.Max(g.DpiX / 96F, Font.Size / 9F);
+            float scale = SettingsTheme.Scale(g, Font);
             bool nav = NavigationIndex >= 0, active = Enabled && (hovered || pressed);
-            Color fill = nav ? Selected ? SettingsTheme.Selection : active ? SettingsTheme.Outline : background :
-                Primary ? active ? SettingsTheme.PrimaryHover : SettingsTheme.Primary : active ? SettingsTheme.Selection : SettingsTheme.SurfaceVariant;
-            Color ink = !Enabled ? SettingsTheme.Disabled : Primary && !nav ? Color.White :
-                nav ? Selected ? SettingsTheme.OnSelection : SettingsTheme.Muted : Danger ? SettingsTheme.Danger : SettingsTheme.Primary;
-            if (!Enabled) fill = SettingsTheme.SurfaceVariant;
-            using (GraphicsPath path = DisplayEditorSurface.Round(new RectangleF(.5F, .5F, Width - 1, Height - 1), (nav ? 16 : 10) * scale))
-            using (Brush brush = new SolidBrush(fill)) g.FillPath(brush, path);
+            Color fill, edge, ink;
+            SettingsTheme.ButtonColors(Enabled, active, Primary, Danger, out fill, out edge, out ink);
+            if (nav)
+            {
+                fill = Selected ? SettingsTheme.Selection : active ? SettingsTheme.Hover : background;
+                ink = !Enabled ? SettingsTheme.Disabled : Selected ? SettingsTheme.OnSelection : SettingsTheme.Muted;
+                edge = Color.Empty;
+            }
+            SettingsTheme.DrawSurface(g, Size, fill, edge, nav ? 16 : SettingsTheme.ControlRadius, scale);
             Rectangle textBounds = ClientRectangle;
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
             if (!UseMnemonic) flags |= TextFormatFlags.NoPrefix;

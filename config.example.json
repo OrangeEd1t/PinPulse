@@ -5,6 +5,7 @@
   "displayTemplate": "{items}",
   "itemSeparator": "   ",
   "windowTextAlignment": "center",
+  "windowDisplayMode": "floating",
   "startWithWindows": false,
   "hardware": {
     "refreshSeconds": 2,

@@ -33,7 +33,7 @@ namespace PinPulse
             g.Clear(SettingsTheme.SurfaceVariant);
             float dpi = g.DpiX / 96F;
             // Checkerboard makes transparent text and backgrounds visible.
-            using (Brush tile = new SolidBrush(Color.FromArgb(236, 233, 242)))
+            using (Brush tile = new SolidBrush(SettingsTheme.Checkerboard))
                 for (int y = 0; y < Height; y += (int)(16 * dpi))
                     for (int x = 0; x < Width; x += (int)(16 * dpi))
                         if (((x / (int)(16 * dpi)) + (y / (int)(16 * dpi))) % 2 == 0)
@@ -59,11 +59,11 @@ namespace PinPulse
                 using (Brush textBrush = new SolidBrush(TextColor))
                     layout.Draw(g, font, textBrush, new RectangleF(10 * textDpi, 4 * textDpi, Math.Max(1, width - 20 * textDpi), Math.Max(1, height - 8 * textDpi)), Alignment, Wrap, Wrap && MaxHeight > 0);
                 g.Restore(state);
-                using (Pen border = new Pen(Color.FromArgb(195, 184, 214))) g.DrawRectangle(border, left, top, width * zoom, height * zoom);
+                using (Pen border = new Pen(SettingsTheme.OutlineHover)) g.DrawRectangle(border, left, top, width * zoom, height * zoom);
                 string size = Math.Ceiling(width) + " × " + Math.Ceiling(height) + " px · " + Math.Round(zoom * 100) + "%";
                 if (clipped) size += " · " + (Localization.NormalizeLanguage(Tag as string) == Localization.Chinese ? "内容被裁切" : "Content clipped");
                 TextRenderer.DrawText(g, size, Font, new Rectangle(4, Height - (int)(34 * dpi), Width - 8, (int)(30 * dpi)),
-                    clipped ? Color.FromArgb(180, 83, 9) : SettingsTheme.Muted,
+                    clipped ? SettingsTheme.Warning : SettingsTheme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             }
         }

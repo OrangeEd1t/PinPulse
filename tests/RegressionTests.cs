@@ -98,6 +98,7 @@ namespace PinPulse
             TestCache();
             TestHardware();
             TestDisplayLayout();
+            TestTaskbarDisplayMode();
             TestLayoutDragging();
             TestLayoutFieldRemoval();
             double leftInk = AlignmentInkCenter("left"), centerInk = AlignmentInkCenter("center"), rightInk = AlignmentInkCenter("right");
@@ -111,6 +112,75 @@ namespace PinPulse
             }
             Check(JsonTemplateRenderer.Render("{\"value\":12.345}", "${$.value:0.00}") == "12.35", "JSON template unchanged");
             Console.WriteLine("Passed " + checks + " checks (" + (IntPtr.Size * 8) + " bit).");
+        }
+
+        private static void TestTaskbarDisplayMode()
+        {
+            Rectangle horizontal = new Rectangle(-1200, 900, 1000, 44);
+            Size size = new Size(180, 30);
+            Check(TaskbarPlacement.Constrain(horizontal, size, new Point(-3000, -500)) == new Point(-1200, 907), "horizontal drag clamps left and locks vertical axis");
+            Check(TaskbarPlacement.Constrain(horizontal, size, new Point(3000, 3000)) == new Point(-380, 907), "horizontal drag clamps right");
+            Rectangle vertical = new Rectangle(0, -1000, 48, 900);
+            Check(TaskbarPlacement.Constrain(vertical, new Size(40, 80), new Point(900, -2000)) == new Point(4, -1000), "vertical drag clamps top and locks horizontal axis");
+            Check(TaskbarPlacement.Constrain(vertical, new Size(40, 80), new Point(-900, 2000)) == new Point(4, -180), "vertical drag clamps bottom");
+            string directory = Path.Combine(Path.GetTempPath(), "PinPulse-taskbar-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                File.WriteAllText(Path.Combine(directory, "config.json"), "{}");
+                AppConfig config = AppConfig.Load(directory);
+                Check(config.WindowDisplayMode == "floating", "legacy configs keep draggable mode");
+                config.WindowLeft = 180; config.WindowTop = 180;
+                using (SettingsForm settings = new SettingsForm(config))
+                {
+                    settings.Show(); Application.DoEvents(); Invoke(settings, "SelectSettingsPage", 1);
+                    ComboBox mode = (ComboBox)Field(settings, "windowDisplayModeComboBox");
+                    Check(mode.Visible && mode.Items.Count == 2 && mode.SelectedIndex == 0, "display mode selector is on display page");
+                    mode.SelectedIndex = 1;
+                    using (Bitmap preview = new Bitmap(settings.Width, settings.Height))
+                    {
+                        settings.DrawToBitmap(preview, settings.ClientRectangle);
+                        preview.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "taskbar-settings-preview.png"));
+                    }
+                    Invoke(settings, "SaveButtonClick", null, EventArgs.Empty);
+                    Check(config.WindowDisplayMode == "taskbar", "settings save taskbar mode");
+                }
+                config.Save(directory);
+                config = AppConfig.Load(directory);
+                Check(config.WindowDisplayMode == "taskbar" && config.WindowLeft == 180 && config.WindowTop == 180, "mode and floating position survive config round trip");
+                config.Items.Clear(); // Keep this window test local; no API requests.
+                using (MonitorForm form = new MonitorForm(directory, config))
+                {
+                    form.Show(); Application.DoEvents(); form.EnsureShown();
+                    Rectangle area = TaskbarPlacement.AvailableArea();
+                    Check(area.IsEmpty ? !form.Visible : area.Contains(form.Bounds), "fixed window fits taskbar or hides when unavailable");
+                    // MouseDown also has a separate drag path from native hit testing.
+                    Invoke(form, "DragMouseDown", form, new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0));
+                    Check((bool)Field(form, "dragging") == !area.IsEmpty, "taskbar mode allows dragging when taskbar is available");
+                    Invoke(form, "DragMouseUp", form, new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0));
+                    if (!area.IsEmpty)
+                    {
+                        Point constrained = (Point)Invoke(form, "ConstrainTaskbarDrag", new Point(area.Left - 1000, area.Top - 1000));
+                        form.Location = constrained;
+                        Invoke(form, "SaveWindowPosition");
+                        int offset = config.TaskbarPositionOffset;
+                        Check(area.Contains(form.Bounds), "drag cannot leave taskbar");
+                        Check(AppConfig.Load(directory).TaskbarPositionOffset == offset, "taskbar drag position is persisted separately");
+                        form.ApplyConfig(config);
+                        Check(form.Location == constrained, "content and settings updates retain dragged taskbar position");
+                    }
+                    Invoke(form, "SaveWindowPosition");
+                    Check(config.WindowLeft == 180 && config.WindowTop == 180, "fixed mode keeps saved floating position");
+                    Invoke(form, "ToggleWindow"); form.EnsureShown();
+                    Check(!form.Visible, "manual hide survives fixed mode visibility checks");
+                    Invoke(form, "ToggleWindow");
+                    config.WindowDisplayMode = "floating"; form.ApplyConfig(config);
+                    Check(form.Location == new Point(180, 180) && form.Visible, "switching back restores floating position and visibility");
+                }
+                File.WriteAllText(Path.Combine(directory, "config.json"), "{\"windowDisplayMode\":\"invalid\"}");
+                Check(AppConfig.Load(directory).WindowDisplayMode == "floating", "unknown mode falls back to floating");
+            }
+            finally { Directory.Delete(directory, true); }
         }
 
         private static void TestItemTimingSettings()

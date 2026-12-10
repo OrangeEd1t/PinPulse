@@ -65,7 +65,7 @@ namespace PinPulse
             Font = combo.Font; surface.Font = combo.Font;
             surface.Configure(new Size(width, height), scale, row);
             host.Size = surface.Size; Size = surface.Size;
-            using (GraphicsPath path = DisplayEditorSurface.Round(new RectangleF(0, 0, width, height), 10 * scale))
+            using (GraphicsPath path = DisplayEditorSurface.Round(new RectangleF(0, 0, width, height), SettingsTheme.ControlRadius * scale))
             {
                 Region previous = Region; Region = new Region(path); if (previous != null) previous.Dispose();
             }
@@ -254,7 +254,7 @@ namespace PinPulse
             protected override void OnPaint(PaintEventArgs e)
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                SettingsTheme.DrawSurface(e.Graphics, Size, SettingsTheme.Surface, SettingsTheme.Outline, 10, scale);
+                SettingsTheme.DrawSurface(e.Graphics, Size, SettingsTheme.Surface, SettingsTheme.Outline, SettingsTheme.ControlRadius, scale);
             }
 
             private sealed class PopupViewport : Panel

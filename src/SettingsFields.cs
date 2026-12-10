@@ -77,8 +77,8 @@ namespace PinPulse
 
         internal Color Fill
         {
-            get { return !Editor.Enabled ? Color.FromArgb(246, 245, 248) : HasInputFocus ? Color.FromArgb(253, 251, 255) :
-                hovered ? Color.FromArgb(240, 236, 246) : SettingsTheme.SurfaceVariant; }
+            get { return !Editor.Enabled ? SettingsTheme.DisabledSurface : HasInputFocus ? SettingsTheme.FocusSurface :
+                hovered ? SettingsTheme.Hover : SettingsTheme.SurfaceVariant; }
         }
         private bool HasInputFocus { get { ComboBox combo = Editor as ComboBox; return ContainsFocus || (combo != null && !combo.IsDisposed && !combo.Disposing && combo.DroppedDown); } }
 
@@ -137,7 +137,7 @@ namespace PinPulse
             arranging = true;
             try
             {
-                using (Graphics g = CreateGraphics()) scale = Math.Max(g.DpiX / 96F, Font.Size / 9F);
+                using (Graphics g = CreateGraphics()) scale = SettingsTheme.Scale(g, Font);
                 int pad = U(12);
                 TextBoxBase text = Editor as TextBoxBase;
                 if (number != null)
@@ -193,9 +193,9 @@ namespace PinPulse
             Graphics g = e.Graphics;
             g.Clear(Parent == null ? SettingsTheme.Surface : Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color border = !Editor.Enabled ? Color.FromArgb(238, 235, 242) : HasInputFocus ? SettingsTheme.Primary :
-                hovered ? Color.FromArgb(204, 194, 221) : SettingsTheme.Outline;
-            SettingsTheme.DrawSurface(g, Size, Fill, border, 9, scale);
+            Color border = !Editor.Enabled ? SettingsTheme.DisabledOutline : HasInputFocus ? SettingsTheme.Primary :
+                hovered ? SettingsTheme.OutlineHover : SettingsTheme.Outline;
+            SettingsTheme.DrawSurface(g, Size, Fill, border, SettingsTheme.ControlRadius, scale);
         }
 
         private sealed class StepperButton : Button
@@ -226,7 +226,7 @@ namespace PinPulse
             {
                 SettingsField field = (SettingsField)Parent;
                 Graphics g = e.Graphics; g.Clear(field.Fill); g.SmoothingMode = SmoothingMode.AntiAlias;
-                float s = Math.Max(g.DpiX / 96F, Font.Size / 9F);
+                float s = SettingsTheme.Scale(g, Font);
                 if (Enabled && (hovered || pressed))
                     using (GraphicsPath path = DisplayEditorSurface.Round(new RectangleF(0, 0, Width, Height), 6 * s))
                     using (Brush brush = new SolidBrush(SettingsTheme.Selection)) g.FillPath(brush, path);
@@ -263,7 +263,7 @@ namespace PinPulse
         protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); if (IsHandleCreated) UpdateRowHeight(); }
         private void UpdateRowHeight()
         {
-            using (Graphics g = CreateGraphics()) ItemHeight = (int)Math.Round(26 * Math.Max(g.DpiX / 96F, Font.Size / 9F));
+            using (Graphics g = CreateGraphics()) ItemHeight = (int)Math.Round(26 * SettingsTheme.Scale(g, Font));
         }
         protected override void OnDropDown(EventArgs e) { base.OnDropDown(e); Invalidate(); }
         protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); Invalidate(); }
@@ -348,7 +348,7 @@ namespace PinPulse
                     g.ExcludeClip(Rectangle.FromLTRB(info.Item.Left, info.Item.Top, info.Item.Right, info.Item.Bottom));
             }
             using (Brush brush = new SolidBrush(fill)) g.FillRectangle(brush, ClientRectangle);
-            float scale = Math.Max(g.DpiX / 96F, Font.Size / 9F);
+            float scale = SettingsTheme.Scale(g, Font);
             Color ink = Enabled ? SettingsTheme.Ink : SettingsTheme.Disabled;
             if (DropDownStyle != ComboBoxStyle.DropDown)
                 TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, Math.Max(1, Width - (int)(24 * scale)), Height), ink,

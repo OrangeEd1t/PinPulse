@@ -20,6 +20,10 @@ namespace PinPulse
             EnglishText["BasicSettings"] = "Basic";
             EnglishText["GeneralSettings"] = "General";
             EnglishText["TaskbarSettings"] = "Window";
+            EnglishText["WindowDisplayMode"] = "Display mode";
+            EnglishText["WindowModeFloating"] = "Floating (drag to move)";
+            EnglishText["WindowModeTaskbar"] = "Fixed on taskbar";
+            EnglishText["WindowDisplayModeHint"] = "Drag within the primary taskbar to position the monitor. Content is clipped to fit and may cover task buttons.";
             EnglishText["DisplaySettings"] = "Content";
             EnglishText["GeneralDescription"] = "Make PinPulse feel at home on your desktop.";
             EnglishText["BrandTagline"] = "Desktop monitoring";
@@ -153,6 +157,10 @@ namespace PinPulse
             ChineseText["BasicSettings"] = "\u57fa\u7840";
             ChineseText["GeneralSettings"] = "\u901a\u7528";
             ChineseText["TaskbarSettings"] = "窗口样式";
+            ChineseText["WindowDisplayMode"] = "显示方式";
+            ChineseText["WindowModeFloating"] = "悬浮显示（可自由拖动）";
+            ChineseText["WindowModeTaskbar"] = "固定在任务栏显示";
+            ChineseText["WindowDisplayModeHint"] = "固定模式可在主任务栏内拖动并记住位置，无法拖出任务栏。超出任务栏的内容会裁切，可能覆盖任务按钮。";
             ChineseText["DisplaySettings"] = "显示内容";
             ChineseText["GeneralDescription"] = "设置语言与启动方式，让桌面监控融入日常。";
             ChineseText["BrandTagline"] = "桌面数据监控";

@@ -269,6 +269,80 @@ def smoke(executable, base):
             if process.poll() is None:
                 process.terminate()
                 process.wait()
+    # Switch a running instance in both directions without losing its floating position.
+    config.update(windowLeft=180, windowTop=180, windowDisplayMode="floating")
+    config["items"] = [{"id": "json", "url": base + "/json", "template": "Value ${$.value:0.00}"}]
+    config_path = RUNTIME / "config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    process = subprocess.Popen([str(executable), "--config-dir", str(RUNTIME), "--smoke-test"], startupinfo=startup)
+    try:
+        deadline = time.monotonic() + 3
+        window = None
+        while not window and time.monotonic() < deadline:
+            window = find_window(process.pid, "PinPulseNativeWindow")
+            time.sleep(0.05)
+        if not window:
+            raise RuntimeError("Native mode-switch window missing")
+        user.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user.FindWindowW.restype = ctypes.c_void_p
+        user.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        user.SendMessageW.restype = ctypes.c_ssize_t
+        taskbar = user.FindWindowW("Shell_TrayWnd", None)
+        config["windowDisplayMode"] = "taskbar"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        post(window, user.RegisterWindowMessageW("PinPulse.ConfigChanged"))
+        time.sleep(0.3)
+        if user.IsWindowVisible(window):
+            bar, bounds = wintypes.RECT(), wintypes.RECT()
+            if not taskbar or not user.GetWindowRect(taskbar, ctypes.byref(bar)):
+                raise RuntimeError("Fixed mode visible without taskbar")
+            user.GetWindowRect(window, ctypes.byref(bounds))
+            if not (bar.left <= bounds.left < bounds.right <= bar.right and
+                    bar.top <= bounds.top < bounds.bottom <= bar.bottom):
+                raise RuntimeError("Fixed window extends outside taskbar")
+            point = ((bounds.top + 5) & 0xFFFF) << 16 | ((bounds.left + 5) & 0xFFFF)
+            if user.SendMessageW(window, 0x84, 0, point) != 2:  # HTCAPTION
+                raise RuntimeError("Taskbar window does not permit dragging")
+            width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+            horizontal = bar.right - bar.left >= bar.bottom - bar.top
+            for x, y in ((bar.left - 1000, bar.top - 1000), (bar.right + 1000, bar.bottom + 1000),
+                         (bar.left + 100, bar.top + 100)):
+                proposed = wintypes.RECT(x, y, x + width, y + height)
+                user.SendMessageW(window, 0x216, 0, ctypes.addressof(proposed))  # WM_MOVING
+                if not (bar.left <= proposed.left < proposed.right <= bar.right and
+                        bar.top <= proposed.top < proposed.bottom <= bar.bottom):
+                    raise RuntimeError("Dragging escaped taskbar bounds")
+                if (horizontal and proposed.top != bounds.top) or (not horizontal and proposed.left != bounds.left):
+                    raise RuntimeError("Dragging escaped taskbar axis")
+                user.SetWindowPos(window, None, proposed.left, proposed.top, 0, 0, 0x15)
+                user.SendMessageW(window, 0x232, 0, 0)
+                actual = wintypes.RECT()
+                user.GetWindowRect(window, ctypes.byref(actual))
+                if (actual.left, actual.top) != (proposed.left, proposed.top):
+                    raise RuntimeError("Render reset dragged taskbar position")
+        post(window, 0x232)  # WM_EXITSIZEMOVE must not save docked coordinates.
+        time.sleep(0.1)
+        saved = json.loads(config_path.read_text(encoding="utf-8"))
+        if (saved["windowLeft"], saved["windowTop"]) != (180, 180):
+            raise RuntimeError("Taskbar mode overwrote floating position")
+        config["windowDisplayMode"] = "floating"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        post(window, user.RegisterWindowMessageW("PinPulse.ConfigChanged"))
+        time.sleep(0.3)
+        bounds = wintypes.RECT()
+        user.GetWindowRect(window, ctypes.byref(bounds))
+        if not user.IsWindowVisible(window) or (bounds.left, bounds.top) != (180, 180):
+            raise RuntimeError("Switching back did not restore floating position")
+        if user.SendMessageW(window, 0x84, 0, (185 << 16) | 185) != 2:  # HTCAPTION
+            raise RuntimeError("Floating dragging was not restored")
+        post(window, 0x10)
+        if process.wait(timeout=10) != 0:
+            raise RuntimeError("Mode-switch monitor exit failed")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+    print("Passed native taskbar drag constraints, retained position, live mode switching and floating restoration.", flush=True)
     if (RUNTIME / "crash.log").exists():
         raise RuntimeError((RUNTIME / "crash.log").read_text(encoding="utf-8"))
     print("Passed native window/tray startup, refresh, clean exit, and no-CLR smoke checks.", flush=True)

@@ -293,7 +293,7 @@ void ApplyItemDefaults(Json& item) {
     }
 }
 Json DefaultConfig() {
-    return Json{{"language", "zh-CN"},{"refreshSeconds",300},{"requestTimeoutSeconds",10},{"displayTemplate","{items}"},{"itemSeparator","   "},{"startWithWindows",false},
+    return Json{{"language", "zh-CN"},{"windowDisplayMode","floating"},{"refreshSeconds",300},{"requestTimeoutSeconds",10},{"displayTemplate","{items}"},{"itemSeparator","   "},{"startWithWindows",false},
         {"items",Json::array({Json{{"type","coin"},{"symbol","BTC"},{"id","btc"},{"enabled",true}},Json{{"type","coin"},{"symbol","ETH"},{"id","eth"},{"enabled",true}}})}};
 }
 Json LoadConfig(const std::wstring& path) {

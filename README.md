@@ -1,5 +1,7 @@
 # PinPulse
 
+On Windows, **Display settings → Display mode → Fixed on taskbar** lets you drag the monitor within the primary taskbar and remembers its position (`taskbarPositionOffset`, in pixels from the available right or bottom edge). Switching back to floating mode restores its previous position. Fixed content is clipped to the taskbar and hides when the taskbar is unavailable or auto-hidden. It overlays the taskbar and may cover task buttons; it does not reserve taskbar space. The JSON option is `"windowDisplayMode": "taskbar"`; the default is `"floating"`.
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. It periodically requests JSON APIs and renders selected values in a draggable floating window. Although the default configuration shows BTC and ETH prices, the same item model can display exchange rates, website availability, market indicators, build status, weather, or other JSON data.

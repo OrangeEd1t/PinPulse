@@ -45,6 +45,9 @@ namespace PinPulse
         private bool windowTextWrap;
         private int maxWidth;
         private int maxHeight;
+        private bool taskbarMode;
+        private bool userHidden;
+        private Rectangle taskbarArea;
 
         public MonitorForm(string appDir, AppConfig config)
         {
@@ -77,7 +80,7 @@ namespace PinPulse
 
             visibilityTimer = new Timer();
             visibilityTimer.Interval = 2000;
-            visibilityTimer.Tick += delegate { EnsureShown(); };
+            visibilityTimer.Tick += delegate { UpdateTaskbarPlacement(); EnsureShown(); };
             visibilityTimer.Start();
 
             positionSaveTimer = new Timer();
@@ -265,7 +268,11 @@ namespace PinPulse
                 return;
             }
 
+            bool wasTaskbar = taskbarMode;
             this.config = config;
+            taskbarMode = config.WindowDisplayMode == "taskbar";
+            visibilityTimer.Interval = taskbarMode ? 250 : 2000;
+            if (wasTaskbar && !taskbarMode) RestoreWindowPosition();
             renderDirty = true;
             maxWidth = config.TaskbarMaxWidth <= 0 ? 0 : Clamp(config.TaskbarMaxWidth, 80, 4000);
             maxHeight = config.WindowMaxHeight <= 0 ? 0 : Clamp(config.WindowMaxHeight, 28, 4000);
@@ -276,6 +283,7 @@ namespace PinPulse
             windowTextWrap = config.WindowTextWrap;
             ResizeToText();
             ApplyInitialWindowPosition();
+            UpdateTaskbarPlacement();
 
             refreshTimer.Stop();
             refreshTimer.Interval = Math.Max(AppConfig.MinRefreshSeconds, config.GetPollIntervalSeconds()) * 1000;
@@ -310,6 +318,8 @@ namespace PinPulse
             {
                 return;
             }
+
+            if (userHidden || (taskbarMode && taskbarArea.IsEmpty)) { Hide(); return; }
 
             if (!Visible)
             {
@@ -485,13 +495,7 @@ namespace PinPulse
 
         private void ToggleWindow()
         {
-            if (Visible)
-            {
-                Hide();
-                return;
-            }
-
-            Show();
+            userHidden = !userHidden;
             EnsureShown();
         }
 
@@ -505,7 +509,7 @@ namespace PinPulse
 
         private void DragMouseDown(object sender, MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Left)
+            if (e.Button != MouseButtons.Left || (taskbarMode && taskbarArea.IsEmpty))
             {
                 return;
             }
@@ -523,7 +527,8 @@ namespace PinPulse
             }
 
             Point screen = Cursor.Position;
-            Location = new Point(screen.X - dragOffset.X, screen.Y - dragOffset.Y);
+            Point proposed = new Point(screen.X - dragOffset.X, screen.Y - dragOffset.Y);
+            Location = taskbarMode ? ConstrainTaskbarDrag(proposed) : proposed;
         }
 
         private void DragMouseUp(object sender, MouseEventArgs e)
@@ -538,7 +543,7 @@ namespace PinPulse
 
         private void ScheduleWindowPositionSave()
         {
-            if (config == null || String.IsNullOrEmpty(appDir) || !initialPositionApplied || isSettingsOpen)
+            if (taskbarMode || config == null || String.IsNullOrEmpty(appDir) || !initialPositionApplied || isSettingsOpen)
             {
                 return;
             }
@@ -549,7 +554,7 @@ namespace PinPulse
 
         private void ApplyInitialWindowPosition()
         {
-            if (initialPositionApplied || IsHandleCreated || Visible)
+            if (taskbarMode || initialPositionApplied || IsHandleCreated || Visible)
             {
                 return;
             }
@@ -580,8 +585,7 @@ namespace PinPulse
                 return;
             }
 
-            config.WindowLeft = Left;
-            config.WindowTop = Top;
+            if (!taskbarMode) { config.WindowLeft = Left; config.WindowTop = Top; }
             try
             {
                 config.Save(appDir);
@@ -610,6 +614,12 @@ namespace PinPulse
 
         private void ResizeToText()
         {
+            int maxWidth = this.maxWidth, maxHeight = this.maxHeight;
+            if (taskbarMode && !taskbarArea.IsEmpty)
+            {
+                maxWidth = Math.Min(maxWidth > 0 ? maxWidth : 520, taskbarArea.Width);
+                maxHeight = Math.Min(maxHeight > 0 ? maxHeight : taskbarArea.Height, taskbarArea.Height);
+            }
             int targetWidth;
             int targetHeight;
             using (Bitmap bitmap = new Bitmap(1, 1))
@@ -651,6 +661,33 @@ namespace PinPulse
             Width = targetWidth;
             int naturalHeight = Math.Max(28, targetHeight + Padding.Vertical + 4);
             Height = maxHeight > 0 ? Math.Min(naturalHeight, maxHeight) : naturalHeight;
+            if (taskbarMode && !taskbarArea.IsEmpty)
+            {
+                Width = Math.Min(Width, taskbarArea.Width);
+                Height = Math.Min(Height, taskbarArea.Height);
+                Location = TaskbarPlacement.Constrain(taskbarArea, Size,
+                    new Point(taskbarArea.Right - Width - config.TaskbarPositionOffset, taskbarArea.Bottom - Height - config.TaskbarPositionOffset));
+            }
+        }
+
+        private Point ConstrainTaskbarDrag(Point proposed)
+        {
+            if (taskbarArea.IsEmpty) return Location;
+            Point position = TaskbarPlacement.Constrain(taskbarArea, Size, proposed);
+            config.TaskbarPositionOffset = taskbarArea.Width >= taskbarArea.Height
+                ? taskbarArea.Right - position.X - Width : taskbarArea.Bottom - position.Y - Height;
+            return position;
+        }
+
+        private void UpdateTaskbarPlacement()
+        {
+            if (!taskbarMode) return;
+            Rectangle next = TaskbarPlacement.AvailableArea();
+            if (next == taskbarArea) return;
+            taskbarArea = next;
+            renderDirty = true;
+            if (next.IsEmpty) Hide();
+            else ResizeToText();
         }
 
         private void RenderLayeredWindow()
@@ -880,6 +917,15 @@ namespace PinPulse
 
         protected override void WndProc(ref Message m)
         {
+            if (taskbarMode && m.Msg == 0x0216 && !taskbarArea.IsEmpty) // WM_MOVING
+            {
+                MovingRect rect = (MovingRect)Marshal.PtrToStructure(m.LParam, typeof(MovingRect));
+                Point position = ConstrainTaskbarDrag(new Point(rect.Left, rect.Top));
+                rect.Left = position.X; rect.Top = position.Y;
+                rect.Right = position.X + Width; rect.Bottom = position.Y + Height;
+                Marshal.StructureToPtr(rect, m.LParam, false);
+                m.Result = new IntPtr(1); return;
+            }
             if (m.Msg == WM_CONTEXTMENU)
             {
                 return;
@@ -906,6 +952,8 @@ namespace PinPulse
         }
 
         private const int WS_EX_LAYERED = 0x00080000;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MovingRect { public int Left, Top, Right, Bottom; }
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_APPWINDOW = 0x00040000;
         private const int WS_EX_NOACTIVATE = 0x08000000;

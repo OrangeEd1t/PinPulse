@@ -63,6 +63,7 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 Windows 操作方式：
 
 - 按住鼠标左键拖动悬浮文字。
+- 在**显示设置 → 显示方式**中选择**固定在任务栏显示**，可将内容限制在主任务栏内拖动并记住位置；切回悬浮模式会恢复原位置。任务栏隐藏或不可用时固定窗口也隐藏。固定模式按任务栏尺寸裁切内容，以覆盖方式显示，可能遮挡任务按钮，不会为内容预留系统任务栏空间。
 - 右键单击系统托盘图标，可显示/隐藏窗口、立即刷新、打开设置、打开配置目录或退出。
 - 双击托盘图标可打开设置。
 - **通用**页用于设置语言、开机启动和默认刷新/超时。
@@ -152,6 +153,8 @@ open dist/macos/PinPulse.app
 | `windowBackgroundColor` | `#RRGGBB` 格式的背景颜色 |
 | `windowBackgroundTransparent` | 为 `true` 时使用透明背景 |
 | `windowLeft` / `windowTop` | 窗口位置；拖动窗口后由程序自动维护 |
+| `windowDisplayMode` | Windows 显示方式：`floating`（默认，可拖动）或 `taskbar`（固定在主任务栏通知区域旁）；固定模式保留悬浮位置 |
+| `taskbarPositionOffset` | Windows 任务栏内的位置，按距可用区域右侧（竖向任务栏为底部）的像素数保存，默认 `0`；拖动后自动维护 |
 
 整体显示模板支持 `{items}`、`{count}`、`{date}` 和 `{time}`。日期格式为 `yyyy-MM-dd`，时间格式为 `HH:mm:ss`。
 

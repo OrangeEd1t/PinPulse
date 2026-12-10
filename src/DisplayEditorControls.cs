@@ -27,7 +27,7 @@ namespace PinPulse
             if (Disposing || IsDisposed) return;
             Content.SetBounds(0, 0, ClientSize.Width + SystemInformation.VerticalScrollBarWidth, ClientSize.Height);
             float scale;
-            using (Graphics g = CreateGraphics()) scale = Math.Max(g.DpiX / 96F, Font.Size / 9F);
+            using (Graphics g = CreateGraphics()) scale = SettingsTheme.Scale(g, Font);
             scrollBar.SetBounds(ClientSize.Width - (int)(12 * scale), (int)(6 * scale), (int)(10 * scale), Math.Max(1, ClientSize.Height - (int)(12 * scale)));
             base.OnLayout(e);
             UpdateScrollBar();
@@ -108,52 +108,50 @@ namespace PinPulse
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
         protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
-        private float VisualScale { get { return Height / (Kind == DisplayEditorButtonKind.Field ? 36F : Kind == DisplayEditorButtonKind.Preset ? 32F : 30F); } }
+        private float VisualScale { get { using (Graphics g = CreateGraphics()) return SettingsTheme.Scale(g, Font); } }
         private void GetColors(out Color fill, out Color edge, out Color text)
         {
             Color parent = Parent == null ? SettingsTheme.Surface : Parent.BackColor;
-            Color blue = SettingsTheme.Primary, ink = SettingsTheme.Ink;
+            Color accent = SettingsTheme.Primary, ink = SettingsTheme.Ink;
             fill = parent; edge = Color.Empty; text = ink;
             bool active = Enabled && (hovered || pressed);
             if (Kind == DisplayEditorButtonKind.Preset)
             {
-                fill = selected ? Color.White : active ? SettingsTheme.Outline : parent;
+                fill = selected ? SettingsTheme.Surface : active ? SettingsTheme.Hover : parent;
                 edge = selected ? SettingsTheme.Outline : Color.Empty;
-                text = selected ? blue : SettingsTheme.Muted;
+                text = selected ? accent : SettingsTheme.Muted;
             }
             else if (Kind == DisplayEditorButtonKind.Field)
             {
                 fill = selected ? SettingsTheme.Selection : active ? SettingsTheme.Outline : SettingsTheme.SurfaceVariant;
                 edge = selected ? SettingsTheme.Primary : SettingsTheme.Outline;
-                text = selected ? blue : ink;
+                text = selected ? accent : ink;
             }
             else if (Kind == DisplayEditorButtonKind.Outline)
             {
-                fill = active ? SettingsTheme.Selection : Color.White;
-                edge = SettingsTheme.Outline; text = blue;
+                fill = active ? SettingsTheme.Hover : SettingsTheme.Surface;
+                edge = SettingsTheme.Outline; text = accent;
             }
             else if (Kind == DisplayEditorButtonKind.Tonal)
             {
-                fill = active ? Color.FromArgb(220, 207, 240) : SettingsTheme.Selection;
-                edge = Color.FromArgb(202, 185, 226); text = blue;
+                SettingsTheme.ButtonColors(Enabled, active, false, false, out fill, out edge, out text);
             }
             else if (Kind == DisplayEditorButtonKind.Danger)
             {
-                fill = active ? Color.FromArgb(250, 224, 229) : Color.FromArgb(255, 245, 246);
-                edge = Color.FromArgb(235, 205, 211); text = SettingsTheme.Danger;
+                SettingsTheme.ButtonColors(Enabled, active, false, true, out fill, out edge, out text);
             }
             else
             {
-                text = blue;
+                text = accent;
                 if (active) fill = SettingsTheme.Selection;
             }
-            if (!Enabled) { text = SettingsTheme.Disabled; fill = SettingsTheme.SurfaceVariant; edge = SettingsTheme.Outline; }
+            if (!Enabled) { text = SettingsTheme.Disabled; fill = SettingsTheme.DisabledSurface; edge = SettingsTheme.DisabledOutline; }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            Color parent = Parent == null ? Color.White : Parent.BackColor;
+            Color parent = Parent == null ? SettingsTheme.Surface : Parent.BackColor;
             g.Clear(parent); g.SmoothingMode = SmoothingMode.AntiAlias;
             if (Kind == DisplayEditorButtonKind.DeleteIcon)
             {
@@ -165,7 +163,7 @@ namespace PinPulse
                     field.GetColors(out parentFill, out parentEdge, out parentText);
                     GraphicsState state = g.Save();
                     g.TranslateTransform(-Left, -Top);
-                    SettingsTheme.DrawSurface(g, field.Size, parentFill, parentEdge, 9, field.VisualScale);
+                    SettingsTheme.DrawSurface(g, field.Size, parentFill, parentEdge, SettingsTheme.ControlRadius, field.VisualScale);
                     g.Restore(state);
                 }
                 float iconScale = Height / 20F;
@@ -181,7 +179,7 @@ namespace PinPulse
             float scale = VisualScale;
             Color fill, edge, text;
             GetColors(out fill, out edge, out text);
-            SettingsTheme.DrawSurface(g, Size, fill, edge, 9, scale);
+            SettingsTheme.DrawSurface(g, Size, fill, edge, SettingsTheme.ControlRadius, scale);
             Rectangle bounds = new Rectangle((int)(8 * scale), 0, Width - (int)(16 * scale), Height);
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
@@ -230,10 +228,10 @@ namespace PinPulse
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Parent == null ? Color.White : Parent.BackColor);
+            e.Graphics.Clear(Parent == null ? SettingsTheme.Surface : Parent.BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             float scale = Math.Max(VisualScale, Math.Max(e.Graphics.DpiX / 96F, Font.Size / 9F));
-            SettingsTheme.DrawSurface(e.Graphics, Size, BackColor, BorderColor, 12, scale);
+            SettingsTheme.DrawSurface(e.Graphics, Size, BackColor, BorderColor, SettingsTheme.ControlRadius, scale);
         }
         internal static GraphicsPath Round(RectangleF rect, float radius)
         {

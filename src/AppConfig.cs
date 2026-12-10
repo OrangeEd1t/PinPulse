@@ -22,6 +22,8 @@ namespace PinPulse
         public List<string> DisplayExcludedFields = new List<string>();
         public bool StartWithWindows;
         public bool ShowTaskbarWindow;
+        public string WindowDisplayMode = "floating";
+        public int TaskbarPositionOffset;
         public string TaskbarAnchor;
         public int TaskbarOffsetX;
         public int TaskbarOffsetY;
@@ -123,6 +125,8 @@ namespace PinPulse
                 object hardware;
                 if (root.TryGetValue("hardware", out hardware)) config.Hardware = HardwareConfig.FromDictionary(hardware as Dictionary<string, object>);
                 config.ShowTaskbarWindow = GetBool(root, "showTaskbarWindow", config.ShowTaskbarWindow);
+                config.WindowDisplayMode = GetString(root, "windowDisplayMode", "floating") == "taskbar" ? "taskbar" : "floating";
+                config.TaskbarPositionOffset = Clamp(GetInt(root, "taskbarPositionOffset", 0), 0, 32000);
                 config.TaskbarAnchor = NormalizeAnchor(GetString(root, "taskbarAnchor", config.TaskbarAnchor));
                 config.TaskbarOffsetX = Clamp(GetInt(root, "taskbarOffsetX", config.TaskbarOffsetX), -4000, 4000);
                 config.TaskbarOffsetY = Clamp(GetInt(root, "taskbarOffsetY", config.TaskbarOffsetY), -4000, 4000);
@@ -205,6 +209,8 @@ namespace PinPulse
             if (DisplayRows.Count > 0) root["displayRows"] = DisplayRows;
             if (DisplayExcludedFields.Count > 0) root["displayExcludedFields"] = DisplayExcludedFields;
             root["startWithWindows"] = StartWithWindows;
+            root["windowDisplayMode"] = WindowDisplayMode == "taskbar" ? "taskbar" : "floating";
+            root["taskbarPositionOffset"] = Clamp(TaskbarPositionOffset, 0, 32000);
             root["hardware"] = Hardware.ToDictionary();
             root["windowMaxWidth"] = TaskbarMaxWidth <= 0 ? 0 : Clamp(TaskbarMaxWidth, 80, 4000);
             root["windowMaxHeight"] = WindowMaxHeight <= 0 ? 0 : Clamp(WindowMaxHeight, 28, 4000);

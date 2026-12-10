@@ -26,6 +26,25 @@ COLORREF ParseColor(const std::string& value, COLORREF fallback) {
     } catch (...) { return fallback; }
 }
 Gdiplus::Color Color(COLORREF color) { return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color)); }
+bool TaskbarArea(RECT& area) {
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd",nullptr);
+    RECT bounds{};
+    if (!taskbar || !IsWindowVisible(taskbar) || !GetWindowRect(taskbar,&bounds)) return false;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(taskbar,MONITOR_DEFAULTTOPRIMARY),&monitor) ||
+        !IntersectRect(&area,&bounds,&monitor.rcMonitor)) return false;
+    // Auto-hidden taskbars leave only a thin activation strip on-screen.
+    if (area.right-area.left < 8 || area.bottom-area.top < 8) return false;
+    RECT tray{};
+    HWND notification = FindWindowExW(taskbar,nullptr,L"TrayNotifyWnd",nullptr);
+    if (notification && GetWindowRect(notification,&tray)) {
+        if (bounds.right-bounds.left >= bounds.bottom-bounds.top) {
+            if (tray.left > area.left) area.right = std::min(area.right,tray.left);
+        } else if (tray.top > area.top) area.bottom = std::min(area.bottom,tray.top);
+    }
+    InflateRect(&area,-2,-2);
+    return area.right > area.left && area.bottom > area.top;
+}
 void Log(const std::wstring& directory, const std::string& message) {
     HANDLE file = CreateFileW((directory + L"\\crash.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
@@ -60,6 +79,8 @@ struct Update {
 class App {
     std::wstring executable_, directory_, configPath_;
     Json config_;
+    RECT taskbarArea_{};
+    bool taskbarAvailable_ = false;
     HWND window_ = nullptr;
     HICON icon_ = nullptr;
     NOTIFYICONDATAW tray_{};
@@ -83,6 +104,7 @@ class App {
     unsigned requestedGeneration_ = 0;
 
     bool Chinese() const { return String(config_,"language","zh-CN").rfind("en",0) != 0; }
+    bool TaskbarMode() const { return String(config_,"windowDisplayMode","floating") == "taskbar"; }
     const wchar_t* Text(const wchar_t* chinese, const wchar_t* english) const { return Chinese() ? chinese : english; }
     int WidthLimit() const {
         int legacy = Int(config_,"windowFixedWidth",Int(config_,"taskbarFixedWidth",0,0,4000),0,4000);
@@ -158,7 +180,14 @@ class App {
     void ReloadConfig() {
         try {
             Json next = LoadConfig(configPath_);
+            bool wasTaskbar = TaskbarMode();
             config_ = std::move(next); ++generation_;
+            if (wasTaskbar && !TaskbarMode()) {
+                SetWindowPos(window_,nullptr,Int(config_,"windowLeft",GetSystemMetrics(SM_CXSCREEN)/2,-32000,32000),
+                    Int(config_,"windowTop",GetSystemMetrics(SM_CYSCREEN)/2,-32000,32000),0,0,SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                if (!hidden_) ShowWindow(window_,SW_SHOWNOACTIVATE);
+            }
+            SetTimer(window_,VisibilityTimer,TaskbarMode() ? 250 : 2000,nullptr);
             SetTimer(window_,RefreshTimer,PollSeconds(config_) * 1000,nullptr);
             Render(); RequestRefresh();
         } catch (const std::exception& ex) {
@@ -170,8 +199,13 @@ class App {
         RECT bounds; if (!GetWindowRect(window_,&bounds)) return;
         try {
             // Re-read to preserve edits made by the settings helper or a text editor.
-            Json latest = LoadConfig(configPath_); latest["windowLeft"] = bounds.left; latest["windowTop"] = bounds.top;
-            SaveConfig(configPath_,latest); config_["windowLeft"] = bounds.left; config_["windowTop"] = bounds.top;
+            Json latest = LoadConfig(configPath_);
+            if (TaskbarMode()) latest["taskbarPositionOffset"] = Int(config_,"taskbarPositionOffset",0,0,32000);
+            else {
+                latest["windowLeft"] = bounds.left; latest["windowTop"] = bounds.top;
+                config_["windowLeft"] = bounds.left; config_["windowTop"] = bounds.top;
+            }
+            SaveConfig(configPath_,latest);
         } catch (const std::exception& ex) { Log(directory_,std::string("Save position: ") + ex.what()); }
     }
     void OpenSettings() {
@@ -208,9 +242,9 @@ class App {
         DestroyMenu(menu); PostMessageW(window_,WM_NULL,0,0);
         switch (action) {
         case Toggle:
-            hidden_ = IsWindowVisible(window_) != FALSE;
+            hidden_ = !hidden_;
             if (!hidden_) Render();
-            ShowWindow(window_,hidden_ ? SW_HIDE : SW_SHOWNOACTIVATE);
+            ShowWindow(window_,hidden_ || (TaskbarMode() && !taskbarAvailable_) ? SW_HIDE : SW_SHOWNOACTIVATE);
             if (!hidden_) SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             break;
         case Refresh: RequestRefresh(); break;
@@ -237,10 +271,20 @@ class App {
     }
     void Render() {
         if (!window_) return;
+        if (TaskbarMode()) {
+            taskbarAvailable_ = TaskbarArea(taskbarArea_);
+            if (!taskbarAvailable_) { ShowWindow(window_,SW_HIDE); return; }
+        }
         PublishPreview();
         using namespace Gdiplus;
         float dpi = DpiScale(), padX = 10 * dpi, padY = 4 * dpi;
         int maxWidth = WidthLimit(), maxHeight = Int(config_,"windowMaxHeight",0,0,4000);
+        if (TaskbarMode()) {
+            int availableWidth = taskbarArea_.right-taskbarArea_.left;
+            int availableHeight = taskbarArea_.bottom-taskbarArea_.top;
+            maxWidth = std::min(maxWidth > 0 ? maxWidth : static_cast<int>(520*dpi),availableWidth);
+            maxHeight = std::min(maxHeight > 0 ? maxHeight : availableHeight,availableHeight);
+        }
         bool wrap = Bool(config_,"windowTextWrap",Bool(config_,"taskbarTextWrap",true));
         std::wstring familyName = Wide(String(config_,"windowFontFamily",String(config_,"taskbarFontFamily","Microsoft YaHei UI")));
         FontFamily family(familyName.c_str());
@@ -269,6 +313,10 @@ class App {
         // Bound transient supersampling buffers for unusually long API output.
         width = std::clamp(width,1,std::max(4000,static_cast<int>(monitor.rcWork.right-monitor.rcWork.left)));
         height = std::clamp(height,1,std::max(4000,static_cast<int>(monitor.rcWork.bottom-monitor.rcWork.top)));
+        if (TaskbarMode()) {
+            width = std::min(width,static_cast<int>(taskbarArea_.right-taskbarArea_.left));
+            height = std::min(height,static_cast<int>(taskbarArea_.bottom-taskbarArea_.top));
+        }
         // Supersampling benefits text. Image-only content already uses bicubic interpolation.
         int renderScale = !text.empty() && static_cast<uint64_t>(width)*height <= 2000000 ? 3 : 1;
         Bitmap high(width*renderScale,height*renderScale,PixelFormat32bppPARGB);
@@ -309,16 +357,25 @@ class App {
                 std::clamp(current.left,screenBounds.left,std::max(screenBounds.left,screenBounds.right-width)),
                 std::clamp(current.top,screenBounds.top,std::max(screenBounds.top,screenBounds.bottom-height))
             }, source{};
+            if (TaskbarMode()) {
+                bool horizontal = taskbarArea_.right-taskbarArea_.left >= taskbarArea_.bottom-taskbarArea_.top;
+                position.x = horizontal ? taskbarArea_.right-width : taskbarArea_.left+(taskbarArea_.right-taskbarArea_.left-width)/2;
+                position.y = horizontal ? taskbarArea_.top+(taskbarArea_.bottom-taskbarArea_.top-height)/2 : taskbarArea_.bottom-height;
+                int offset = Int(config_,"taskbarPositionOffset",0,0,32000);
+                if (horizontal) position.x = std::max(taskbarArea_.left,position.x-offset);
+                else position.y = std::max(taskbarArea_.top,position.y-offset);
+            }
             SIZE size{width,height};
             BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
             if (!UpdateLayeredWindow(window_,screen,&position,&size,memory,&source,0,&blend,ULW_ALPHA)) Log(directory_,"UpdateLayeredWindow failed");
         }
         if (previous) SelectObject(memory,previous);
         if (dib) DeleteObject(dib); if (memory) DeleteDC(memory); ReleaseDC(nullptr,screen);
+        if (TaskbarMode() && !hidden_) ShowWindow(window_,SW_SHOWNOACTIVATE);
         EnsureTopmost();
     }
     LRESULT Message(UINT message, WPARAM wparam, LPARAM lparam) {
-        if (message == taskbarCreated_) { AddTrayIcon(); EnsureTopmost(); return 0; }
+        if (message == taskbarCreated_) { AddTrayIcon(); Render(); return 0; }
         if (message == configChanged_) { ReloadConfig(); return 0; }
         switch (message) {
         case DataReady: { std::unique_ptr<Update> update(reinterpret_cast<Update*>(lparam)); Accept(*update); return 0; }
@@ -327,6 +384,20 @@ class App {
             else if (lparam == WM_LBUTTONDBLCLK) OpenSettings();
             return 0;
         case WM_NCHITTEST: return HTCAPTION;
+        case WM_MOVING:
+            if (TaskbarMode()) {
+                RECT area{};
+                if (!TaskbarArea(area)) return TRUE;
+                auto rect = reinterpret_cast<RECT*>(lparam);
+                int width = rect->right-rect->left, height = rect->bottom-rect->top;
+                bool horizontal = area.right-area.left >= area.bottom-area.top;
+                int x = horizontal ? std::clamp(rect->left,area.left,std::max(area.left,area.right-width)) : area.left+(area.right-area.left-width)/2;
+                int y = horizontal ? area.top+(area.bottom-area.top-height)/2 : std::clamp(rect->top,area.top,std::max(area.top,area.bottom-height));
+                *rect = RECT{x,y,x+width,y+height};
+                config_["taskbarPositionOffset"] = horizontal ? area.right-x-width : area.bottom-y-height;
+                return TRUE;
+            }
+            break;
         case WM_NCLBUTTONDBLCLK: return 0;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
         case WM_CONTEXTMENU: Menu(); return 0;
@@ -337,13 +408,19 @@ class App {
         case WM_EXITSIZEMOVE: Render(); SavePosition(); return 0;
         case WM_DISPLAYCHANGE: Render(); return 0;
         case WM_SETTINGCHANGE: if (wparam == SPI_SETWORKAREA) Render(); return 0;
-        case WM_MOVE: if (!smoke_) SetTimer(window_,PositionTimer,500,nullptr); return 0;
+        case WM_MOVE: if (!smoke_ && !TaskbarMode()) SetTimer(window_,PositionTimer,500,nullptr); return 0;
         case WM_TIMER:
             if (wparam == RefreshTimer) RequestRefresh();
             else if (wparam == PositionTimer) { KillTimer(window_,PositionTimer); SavePosition(); }
             else if (wparam == SettingsTimer) CheckSettings();
             else if (wparam == SmokeTimer) PostMessageW(window_,WM_CLOSE,0,0);
-            else if (wparam == VisibilityTimer) EnsureTopmost();
+            else if (wparam == VisibilityTimer) {
+                if (TaskbarMode()) {
+                    RECT area{}; bool available = TaskbarArea(area);
+                    if (available != taskbarAvailable_ || (available && !EqualRect(&area,&taskbarArea_))) Render();
+                }
+                EnsureTopmost();
+            }
             return 0;
         case WM_CLOSE:
             if (!stopping_) { stopping_ = true; StopWorker(); DestroyWindow(window_); }
@@ -387,10 +464,11 @@ public:
         if (!MonitorFromRect(&position,MONITOR_DEFAULTTONULL)) { x = GetSystemMetrics(SM_CXSCREEN)/2; y = GetSystemMetrics(SM_CYSCREEN)/2; }
         window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,type.lpszClassName,L"PinPulse",WS_POPUP,x,y,320,34,nullptr,nullptr,instance,this);
         if (!window_) throw std::runtime_error("Cannot create window");
-        content_.text = "BTC --   ETH --"; Render(); AddTrayIcon(); ShowWindow(window_,SW_SHOWNOACTIVATE);
+        content_.text = "BTC --   ETH --"; Render(); AddTrayIcon();
+        if (!TaskbarMode() || taskbarAvailable_) ShowWindow(window_,SW_SHOWNOACTIVATE);
         // The first ShowWindow can be overridden by a launcher's SW_HIDE startup flag.
-        if (!smoke_ && !IsWindowVisible(window_)) ShowWindow(window_,SW_SHOWNOACTIVATE);
-        EnsureTopmost(); SetTimer(window_,VisibilityTimer,2000,nullptr);
+        if (!smoke_ && !IsWindowVisible(window_) && (!TaskbarMode() || taskbarAvailable_)) ShowWindow(window_,SW_SHOWNOACTIVATE);
+        EnsureTopmost(); SetTimer(window_,VisibilityTimer,TaskbarMode() ? 250 : 2000,nullptr);
         if (!smoke_) { try { SyncStartup(Bool(config_,"startWithWindows",false),executable_); } catch (const std::exception& ex) { Log(directory_,ex.what()); } }
         StartWorker(); RequestRefresh(); SetTimer(window_,RefreshTimer,PollSeconds(config_)*1000,nullptr);
         if (smoke_) SetTimer(window_,SmokeTimer,6000,nullptr);

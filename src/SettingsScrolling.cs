@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -28,7 +28,7 @@ namespace PinPulse
             Visible = total > page;
             Invalidate();
         }
-        private float VisualScale { get { using (Graphics g = CreateGraphics()) return Math.Max(g.DpiX / 96F, Font.Size / 9F); } }
+        private float VisualScale { get { using (Graphics g = CreateGraphics()) return SettingsTheme.Scale(g, Font); } }
         private RectangleF Thumb
         {
             get
@@ -73,12 +73,12 @@ namespace PinPulse
         {
             Graphics g = e.Graphics; g.Clear(Parent == null ? SettingsTheme.Surface : Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float scale = Math.Max(g.DpiX / 96F, Font.Size / 9F);
+            float scale = SettingsTheme.Scale(g, Font);
             float width = (hovered || dragging ? 6 : 4) * scale;
             RectangleF rect = Thumb; rect.X = (Width - width) / 2; rect.Width = width;
             if (rect.Width <= 0 || rect.Height <= 0) return;
             using (GraphicsPath path = DisplayEditorSurface.Round(rect, width / 2))
-            using (Brush brush = new SolidBrush(hovered || dragging ? SettingsTheme.Primary : Color.FromArgb(185, 174, 203)))
+            using (Brush brush = new SolidBrush(hovered || dragging ? SettingsTheme.Primary : SettingsTheme.ScrollThumb))
                 g.FillPath(brush, path);
         }
     }
