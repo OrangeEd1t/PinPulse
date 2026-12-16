@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -11,6 +12,12 @@ namespace PinPulse
         [STAThread]
         private static void Main(string[] args)
         {
+            AppDomain.CurrentDomain.AssemblyResolve += ResolveTemperatureLibrary;
+            if (args.Length > 0 && args[0] == "--temperature-sensors")
+            {
+                TemperatureSampler.RunWorker(args);
+                return;
+            }
             EnableDpiAwareness();
 
             if (args.Length > 0 && args[0] == "--settings")
@@ -84,6 +91,14 @@ namespace PinPulse
                     Application.Run(form);
                 }
             }
+        }
+
+        private static Assembly ResolveTemperatureLibrary(object sender, ResolveEventArgs args)
+        {
+            if (new AssemblyName(args.Name).Name != "LibreHardwareMonitorLib") return null;
+            string platform = Environment.Is64BitProcess ? "x64" : "x86";
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sensors", platform, "LibreHardwareMonitorLib.dll");
+            return File.Exists(path) ? Assembly.LoadFrom(path) : null;
         }
 
         internal static void LogException(Exception ex, string context)

@@ -25,7 +25,7 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 
 - 64 位 Windows 10 / 11
 - 构建时使用 [Zig 0.13.0](https://ziglang.org/download/0.13.0/)，可放在 `bin/tools/zig-windows-x86_64-0.13.0/`，也可通过 `-ZigPath` 指定，无需全局安装
-- 设置程序及其构建需要 .NET Framework 4.x；常驻监控进程不加载 .NET
+- 构建和运行设置程序及内置温度采集需要 .NET Framework 4.7.2 或更高版本
 - PowerShell；运行原生集成测试还需要 Python 3
 
 在仓库根目录构建并运行：
@@ -35,16 +35,16 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 .\PinPulse.exe
 ```
 
-默认生成两个文件，应放在同一目录分发：
+分发时将构建输出中的程序、DLL、`sensors` 文件夹、`.exe.config` 和第三方声明放在同一目录：
 
 - `PinPulse.exe`：64 位 C++ / Win32 原生监控程序，使用 WinHTTP 请求、GDI+ 绘制和系统托盘，不驻留 CLR。
-- `PinPulse.Settings.exe`：按需打开的现有 WinForms 设置界面，保留监控项编辑、测试及显示设置；保存后通知原生进程重新加载配置，关闭后退出。
+- `PinPulse.Settings.exe`：WinForms 设置界面。启用内置温度时，同一个可执行文件也会作为后台采集进程运行。
 
-最小 Windows 运行目录只需保留这两个程序和自己的 `config.json`。`bin/` 中的 Zig 工具链、下载压缩包、旧构建及测试输出均不参与运行；删除本地 Zig 后，再次编译前需重新下载或通过 `-ZigPath` 指定。源码和 `native/vendor/`（含 JSON 库许可证）应保留，供后续构建使用。
+`bin/` 中的 Zig 工具链、旧构建及测试输出均不参与运行。原生监控进程本身不加载 .NET。首次构建会从 NuGet 下载固定版本的温度采集库。JSON 解析使用仓库内的 nlohmann/json 3.11.3，许可证位于 `native/vendor/`。
 
 原生进程仅在内容或样式变化时绘制，图片由缓存和窗口共享，网络请求在独立工作线程执行。退出会取消正在进行的请求。没有强制 GC 或裁剪工作集。
 
-构建过程不依赖 NuGet。JSON 解析使用仓库内固定版本的 nlohmann/json 3.11.3（MIT，许可证位于 `native/vendor/`）。如需指定输出目录、运行测试或构建保留的 C# 版本：
+指定输出目录、运行测试或构建保留的 C# 版本：
 
 ```powershell
 .\build.ps1 -OutputPath .\bin\native\PinPulse.exe
@@ -184,13 +184,15 @@ open dist/macos/PinPulse.app
 | `networkUpload` / `networkDownload` | 网络实时上行 / 下行速率；独立开关，默认关闭，以 B/s、K/s、M/s、G/s 简写显示，按 1024 换算 |
 | `cpuTemperature` / `gpuTemperature` / `memoryTemperature` | CPU、GPU、内存温度（°C） |
 | `refreshSeconds` | 硬件采样间隔，1～60 秒，默认 2 秒；不改变 API 项各自的请求间隔 |
-| `sensorUrl` | LibreHardwareMonitor Web 服务器的 JSON 地址，默认 `http://127.0.0.1:8085/data.json` |
+| `sensorUrl` | 留空或省略时使用内置采集。可填写已有 LibreHardwareMonitor Web 服务的 `/data.json` 地址 |
 
-CPU 和内存数据通过 Windows API 读取，GPU 使用率/显存通过 Windows 性能计数器读取，无需额外软件。CPU 使用率需要两次采样；GPU 使用率先汇总同一引擎的各进程，再取所有显卡中最忙的引擎，范围为 0～100%。硬件刷新沿用后台工作线程，网络请求耗时可能使实际显示更新推迟。
+CPU 和内存数据通过 Windows API 读取，GPU 使用率/显存通过 Windows 性能计数器读取，无需额外软件。CPU 使用率需要两次采样；GPU 使用率先汇总同一引擎的各进程，再取所有显卡中最忙的引擎，范围为 0～100%。Windows 原生版的硬件采样按自身间隔运行，独立于 API 监控项。
 
 上下行速率汇总 Windows `Network Interface` 性能计数器中的网络接口，按相邻采样间的字节变化计算，首次采样显示 `--`。这是实时传输速率，不是累计流量；使用硬件刷新间隔，无需温度数据源。多个网络接口同时工作时显示合计，包含系统公开的虚拟网络接口。
 
-温度需另行运行 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)，在其 Options 菜单中开启 Web 服务器，然后填写对应的 `/data.json` 地址。PinPulse 只读取数据，不安装驱动或自动启动该软件。传感器按 CPU、GPU、内存标识分类，同类取最高温度；内存温度还需硬件提供对应传感器。数据源无法连接、驱动不支持或没有传感器时显示 `--`，不沿用过期温度。接口支持数值型 `RawValue`，也兼容旧版带 °C 的 `Value` 文本（[接口实现](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)）。macOS 暂未接入硬件监控。
+在 **设置 → 硬件监控** 勾选想显示的温度并保存即可。内置采集使用随 PinPulse 分发的 LibreHardwareMonitor 库和便携 HAWK 驱动，无需单独下载程序或开启 Web 服务。读取 CPU 和内存温度需要以管理员身份运行 64 位 PinPulse，内存还需提供可读取的温度传感器。每类硬件取同类传感器的最高温度，读不到时显示 `--`。macOS 暂未接入硬件监控。
+
+旧配置中的默认地址 `http://127.0.0.1:8085/data.json` 只在内置采集缺少读数时使用。已有的自定义地址仍直接用于采集。外部接口支持 `RawValue` 数值及带 °C 的 `Value` 文本。[温度采集库及许可证](THIRD-PARTY-NOTICES.md)
 
 ### 监控项字段
 
@@ -210,7 +212,7 @@ CPU 和内存数据通过 Windows API 读取，GPU 使用率/显存通过 Window
 | `intervalSeconds` | 单项刷新间隔；设为 `0` 或省略时使用全局值 |
 | `timeoutSeconds` | 单项超时时间；设为 `0` 或省略时使用全局值 |
 
-程序按所有已启用监控项中的最短有效间隔唤醒，但只有到达各自刷新时间的监控项才会重新请求。请求失败时会继续显示缓存结果；若从未成功请求，则显示 `<名称>: --`。
+Windows 原生版按各监控项的刷新时间分别发起请求，结果返回后立即更新对应读数。同一监控项一次只运行一个请求。选择**立即刷新**会提前刷新所有已启用的 API 监控项，正在请求的项会在本次请求结束后补刷一次。请求失败时继续显示缓存结果，首次请求成功前显示 `<名称>: --`。
 
 内置监控项类型会自动补齐常用配置：
 
@@ -238,7 +240,7 @@ CPU 和内存数据通过 Windows API 读取，GPU 使用率/显存通过 Window
 ```text
 Program / App Delegate
         │
-        ├── 读取 config.json，并按最短刷新间隔调度
+        ├── 读取 config.json，并调度刷新
         │
         └── 数据服务 ──> HTTP 请求 ──> 按监控项缓存
                                   │
@@ -247,7 +249,7 @@ Program / App Delegate
                                                         └── 悬浮窗 + 托盘/菜单栏
 ```
 
-Windows 默认从 `native/WinMain.cpp` 启动，由原生应用协调悬浮窗、托盘、计时器与设置子进程。`native/Core.cpp` 负责配置、WinHTTP 请求、监控项缓存与模板渲染。工作线程独占数据服务，UI 线程接收结果快照，配置代次用于丢弃保存设置前的过期结果。原有 C# 实现保留用于独立设置程序和托管回退版本。
+Windows 默认从 `native/WinMain.cpp` 启动，由原生应用协调悬浮窗、托盘与设置子进程。`native/Core.cpp` 负责配置、WinHTTP 请求、监控项缓存与模板渲染。调度线程按各监控项到期时间派发任务，并在结果返回后向 UI 发布快照。旧配置的结果会被丢弃。原有 C# 实现保留用于独立设置程序和托管回退版本。
 
 macOS 版本使用原生 Swift/AppKit 实现相同的数据流，由应用委托协调菜单栏、悬浮面板、配置存储、启动项管理和数据服务。
 

@@ -12,7 +12,7 @@
 using namespace pinpulse;
 namespace {
 constexpr UINT DataReady = WM_APP + 1, TrayEvent = WM_APP + 2, CheckTaskbar = WM_APP + 3;
-constexpr UINT RefreshTimer = 1, PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4, VisibilityTimer = 5, TrayTimer = 6;
+constexpr UINT PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4, VisibilityTimer = 5, TrayTimer = 6;
 constexpr UINT Toggle = 101, Refresh = 102, Settings = 103, Folder = 104, Exit = 105, Reload = 106;
 std::wstring ExePath() {
     std::wstring path(32768, L'\0'); DWORD count = GetModuleFileNameW(nullptr, &path[0], static_cast<DWORD>(path.size()));
@@ -112,12 +112,11 @@ class App {
     HANDLE settingsProcess_ = nullptr;
     UINT taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
     UINT configChanged_ = RegisterWindowMessageW(L"PinPulse.ConfigChanged");
-    // Worker alone owns HTTP and the item cache. Only value snapshots cross threads.
-    MonitorService service_;
     std::thread worker_;
     std::mutex mutex_;
     std::condition_variable wake_;
-    bool workerStopping_ = false, pending_ = false;
+    bool workerStopping_ = false, pending_ = false, resultsReady_ = false;
+    bool pendingForceApiRefresh_ = false;
     Json requestedConfig_;
     unsigned requestedGeneration_ = 0;
 
@@ -135,17 +134,34 @@ class App {
     }
     void StartWorker() {
         worker_ = std::thread([this] {
-            CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            MonitorService service([this] {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    resultsReady_ = true;
+                }
+                wake_.notify_one();
+            });
+            Json snapshot;
+            unsigned generation = 0;
             for (;;) {
-                Json snapshot; unsigned generation;
+                bool forceApiRefresh;
                 {
                     std::unique_lock<std::mutex> lock(mutex_);
-                    wake_.wait(lock,[this]{ return workerStopping_ || pending_; });
+                    auto ready = [this]{ return workerStopping_ || pending_ || resultsReady_; };
+                    auto deadline = service.NextRefresh();
+                    if (deadline == std::chrono::steady_clock::time_point::max()) wake_.wait(lock,ready);
+                    else wake_.wait_until(lock,deadline,ready);
                     if (workerStopping_) break;
-                    snapshot = std::move(requestedConfig_); generation = requestedGeneration_; pending_ = false;
+                    if (pending_) {
+                        snapshot = std::move(requestedConfig_);
+                        generation = requestedGeneration_;
+                        pending_ = false;
+                    }
+                    resultsReady_ = false;
+                    forceApiRefresh = pendingForceApiRefresh_; pendingForceApiRefresh_ = false;
                 }
                 auto update = std::make_unique<Update>(); update->generation = generation;
-                try { update->content = service_.Fetch(snapshot); }
+                try { update->content = service.Update(snapshot,forceApiRefresh); }
                 catch (const std::exception& ex) { update->error = true; update->detail = ex.what(); }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
@@ -153,18 +169,21 @@ class App {
                 }
                 if (PostMessageW(window_,DataReady,0,reinterpret_cast<LPARAM>(update.get()))) update.release();
             }
-            CoUninitialize();
         });
     }
     void StopWorker() {
         { std::lock_guard<std::mutex> lock(mutex_); workerStopping_ = true; }
-        wake_.notify_one(); service_.Stop();
+        wake_.notify_one();
         if (worker_.joinable()) worker_.join();
         MSG message;
         while (PeekMessageW(&message,window_,DataReady,DataReady,PM_REMOVE)) delete reinterpret_cast<Update*>(message.lParam);
     }
-    void RequestRefresh() {
-        { std::lock_guard<std::mutex> lock(mutex_); requestedConfig_ = config_; requestedGeneration_ = generation_; pending_ = true; }
+    void RequestRefresh(bool forceApiRefresh = false) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            requestedConfig_ = config_; requestedGeneration_ = generation_; pending_ = true;
+            pendingForceApiRefresh_ |= forceApiRefresh;
+        }
         wake_.notify_one();
     }
     void EnsureTrayIcon(bool shellRestarted = false) {
@@ -193,6 +212,7 @@ class App {
     void SetTooltip(const std::string& text) {
         std::wstring tip = L"PinPulse - " + Wide(text); if (tip.size() >= 127) tip.resize(126);
         if (!tip.empty() && tip.back() >= 0xd800 && tip.back() <= 0xdbff) tip.pop_back();
+        if (tip == tray_.szTip) return;
         wcsncpy_s(tray_.szTip,tip.c_str(),_TRUNCATE);
         if (trayVisible_) EnsureTrayIcon();
     }
@@ -269,7 +289,6 @@ class App {
                 if (!hidden_) ShowWindow(window_,SW_SHOWNOACTIVATE);
             }
             SetTimer(window_,VisibilityTimer,TaskbarMode() ? 250 : 2000,nullptr);
-            SetTimer(window_,RefreshTimer,PollSeconds(config_) * 1000,nullptr);
             Render(); RequestRefresh();
         } catch (const std::exception& ex) {
             MessageBoxW(window_,Wide(ex.what()).c_str(),L"PinPulse",MB_OK | MB_ICONWARNING);
@@ -329,7 +348,7 @@ class App {
                 if (!TaskbarMode()) { ShowWindow(window_,SW_SHOWNOACTIVATE); EnsureTopmost(); }
             }
             break;
-        case Refresh: RequestRefresh(); break;
+        case Refresh: RequestRefresh(true); break;
         case Settings: OpenSettings(); break;
         case Reload: ReloadConfig(); break;
         case Folder: ShellExecuteW(window_,L"open",directory_.c_str(),nullptr,nullptr,SW_SHOWNORMAL); break;
@@ -498,8 +517,7 @@ class App {
         case WM_SETTINGCHANGE: if (wparam == SPI_SETWORKAREA) Render(); return 0;
         case WM_MOVE: if (!smoke_ && !TaskbarMode()) SetTimer(window_,PositionTimer,500,nullptr); return 0;
         case WM_TIMER:
-            if (wparam == RefreshTimer) RequestRefresh();
-            else if (wparam == PositionTimer) { KillTimer(window_,PositionTimer); SavePosition(); }
+            if (wparam == PositionTimer) { KillTimer(window_,PositionTimer); SavePosition(); }
             else if (wparam == SettingsTimer) CheckSettings();
             else if (wparam == SmokeTimer) PostMessageW(window_,WM_CLOSE,0,0);
             else if (wparam == VisibilityTimer) CheckVisibility();
@@ -559,7 +577,7 @@ public:
         if (!smoke_ && !IsWindowVisible(window_) && (!TaskbarMode() || taskbarAvailable_)) ShowWindow(window_,SW_SHOWNOACTIVATE);
         EnsureTopmost(); SetTimer(window_,VisibilityTimer,TaskbarMode() ? 250 : 2000,nullptr);
         if (!smoke_) { try { SyncStartup(Bool(config_,"startWithWindows",false),executable_); } catch (const std::exception& ex) { Log(directory_,ex.what()); } }
-        StartWorker(); RequestRefresh(); SetTimer(window_,RefreshTimer,PollSeconds(config_)*1000,nullptr);
+        StartWorker(); RequestRefresh();
         if (smoke_) SetTimer(window_,SmokeTimer,6000,nullptr);
         MSG message; int result;
         while ((result = GetMessageW(&message,nullptr,0,0)) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }

@@ -22,6 +22,7 @@ namespace PinPulse
         private ContextMenuStrip activeMenu;
         private AppConfig config;
         private bool isRefreshing;
+        private bool pendingForceApiRefresh;
         private bool isSettingsOpen;
         private bool isMenuOpen;
         private bool isClosing;
@@ -153,6 +154,7 @@ namespace PinPulse
                 if (refreshTimer != null) refreshTimer.Dispose();
                 if (visibilityTimer != null) visibilityTimer.Dispose();
                 if (positionSaveTimer != null) positionSaveTimer.Dispose();
+                if (monitorService != null) monitorService.Dispose();
                 SetMenu(null);
                 if (notifyIcon != null)
                 {
@@ -355,7 +357,7 @@ namespace PinPulse
         {
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add(new ToolStripMenuItem(Localization.Text(config, "MenuShowHide"), null, delegate { ToggleWindow(); }));
-            menu.Items.Add(new ToolStripMenuItem(Localization.Text(config, "MenuRefreshNow"), null, delegate { RefreshData(); }));
+            menu.Items.Add(new ToolStripMenuItem(Localization.Text(config, "MenuRefreshNow"), null, delegate { RefreshData(true); }));
             menu.Items.Add(new ToolStripMenuItem(Localization.Text(config, "MenuSettings"), null, delegate { ShowSettings(); }));
             menu.Items.Add(new ToolStripMenuItem(Localization.Text(config, "MenuOpenConfigFolder"), null, delegate { OpenConfigFolder(); }));
             menu.Items.Add(new ToolStripSeparator());
@@ -363,15 +365,20 @@ namespace PinPulse
             return menu;
         }
 
-        private void RefreshData()
+        private void RefreshData(bool forceApiRefresh = false)
         {
-            if (monitorService == null || config == null || isRefreshing || IsDisposed || isClosing)
+            if (monitorService == null || config == null || IsDisposed || isClosing)
             {
+                return;
+            }
+            if (isRefreshing)
+            {
+                pendingForceApiRefresh |= forceApiRefresh;
                 return;
             }
 
             isRefreshing = true;
-            monitorService.FetchAsync(config).ContinueWith(delegate(Task<MonitorContent> task)
+            monitorService.FetchAsync(config, forceApiRefresh).ContinueWith(delegate(Task<MonitorContent> task)
             {
                 if (IsDisposed || isClosing || !IsHandleCreated)
                 {
@@ -408,6 +415,11 @@ namespace PinPulse
                         finally
                         {
                             isRefreshing = false;
+                            if (pendingForceApiRefresh)
+                            {
+                                pendingForceApiRefresh = false;
+                                RefreshData(true);
+                            }
                         }
                     });
                 }

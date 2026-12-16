@@ -27,7 +27,7 @@ Requirements:
 
 - 64-bit Windows 10 / 11
 - [Zig 0.13.0](https://ziglang.org/download/0.13.0/) for compilation, either on PATH, under `bin/tools/zig-windows-x86_64-0.13.0/`, or supplied with `-ZigPath`
-- .NET Framework 4.x for the settings helper and its compiler; the resident monitor does not load .NET
+- .NET Framework 4.7.2 or later for building and running the settings helper and built-in temperature sampler
 - PowerShell; Python 3 is also required for native integration tests
 
 Build and run from the repository root:
@@ -37,14 +37,14 @@ Build and run from the repository root:
 .\PinPulse.exe
 ```
 
-Distribute both generated executables together:
+Distribute both executables together with the generated DLLs, `sensors` folder, `.exe.config` file, and third-party notices:
 
 - `PinPulse.exe`: an x64 C++ / Win32 resident monitor using WinHTTP, GDI+, and the system tray.
-- `PinPulse.Settings.exe`: the existing WinForms settings UI, launched only when requested. It preserves editing, item testing, and display preferences, notifies the monitor after saving, and exits when closed.
+- `PinPulse.Settings.exe`: the WinForms settings UI. The same executable also runs as a background sensor worker when built-in temperature sampling is enabled.
 
-For a minimal Windows installation, keep these two executables and your `config.json`. The `bin/` directory (including Zig, its download archive, old builds, and test output) is not needed at runtime. Removing the local Zig toolchain means it must be downloaded again or supplied with `-ZigPath` before rebuilding. Keep source files and `native/vendor/` for future builds, including the JSON library license.
+The native monitor itself does not load .NET. The Zig toolchain, old builds, and test output in `bin/` are build artifacts. The first build downloads the pinned sensor libraries from NuGet. The vendored nlohmann/json 3.11.3 license is in `native/vendor/`.
 
-The native monitor redraws on content or style changes, shares decoded images between its cache and window, and cancels pending requests on exit. No forced garbage collection or working-set trimming is used. The build has no NuGet dependencies; nlohmann/json 3.11.3 and its MIT license are vendored under `native/vendor/`.
+The native monitor redraws on content or style changes, shares decoded images between its cache and window, and cancels pending requests on exit. No forced garbage collection or working-set trimming is used.
 
 ```powershell
 .\build.ps1 -OutputPath .\bin\native\PinPulse.exe
@@ -177,13 +177,15 @@ The `hardware` object accepts these fields; see [`config.example.json`](config.e
 | `networkUpload` / `networkDownload` | Independent upload / download rate switches, off by default; compact B/s, K/s, M/s or G/s units, using multiples of 1024 |
 | `cpuTemperature` / `gpuTemperature` / `memoryTemperature` | CPU, GPU and RAM temperatures (°C) |
 | `refreshSeconds` | Hardware sampling interval, 1–60 seconds; preserves each API item's request interval |
-| `sensorUrl` | LibreHardwareMonitor JSON URL; defaults to `http://127.0.0.1:8085/data.json` |
+| `sensorUrl` | Optional LibreHardwareMonitor `/data.json` URL. Leave blank or omit for built-in sampling |
 
-CPU and RAM use Windows APIs, while GPU utilization and VRAM use Windows performance counters. These metrics need no additional software. CPU utilization requires two samples. GPU utilization sums processes on each physical engine and reports the busiest engine across adapters, capped at 100%. Sampling uses the existing background worker, so network requests may delay display updates.
+CPU and RAM use Windows APIs, while GPU utilization and VRAM use Windows performance counters. These metrics need no additional software. CPU utilization requires two samples. GPU utilization sums processes on each physical engine and reports the busiest engine across adapters, capped at 100%. The native Windows build samples hardware at its configured interval independently of API monitors.
 
 Network rates sum the interfaces exposed by Windows `Network Interface` performance counters, using byte changes between samples. The first sample shows `--`. These are transfer rates rather than cumulative totals, follow the hardware refresh interval, and need no temperature provider. Multiple active interfaces are combined, including virtual interfaces exposed by the system.
 
-For temperatures, run [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) separately, enable its web server in Options, and enter its `/data.json` URL. PinPulse only reads data; it does not install drivers or launch the provider. Temperatures report the highest matching sensor per component type; RAM temperature requires suitable sensors. Missing sensors, unavailable counters or provider failures show `--`; stale temperatures are cleared. Numeric `RawValue` and older Celsius `Value` text are supported ([provider implementation](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)). Hardware monitoring is not yet implemented on macOS.
+In **Settings → Hardware monitoring**, select the temperature readings you want and save. PinPulse ships with the LibreHardwareMonitor library and portable HAWK driver. To read CPU and RAM temperatures, run 64-bit PinPulse as administrator. RAM temperatures also require a readable sensor. PinPulse shows the highest reading for each component type and displays `--` when a sensor is unavailable. Hardware monitoring is not yet implemented on macOS.
+
+Existing configurations with `http://127.0.0.1:8085/data.json` use it as a fallback for readings unavailable from the built-in source. Custom URLs remain the primary source and support numeric `RawValue` and Celsius `Value` text. [Sensor dependencies and licenses](THIRD-PARTY-NOTICES.md)
 
 ### Monitor item fields
 
@@ -203,7 +205,7 @@ For temperatures, run [LibreHardwareMonitor](https://github.com/LibreHardwareMon
 | `intervalSeconds` | Per-item interval; `0` or omission uses the global interval |
 | `timeoutSeconds` | Per-item timeout; `0` or omission uses the global timeout |
 
-The application wakes at the shortest effective interval among enabled items. Each item is fetched only when its own interval is due. If a request fails, the cached value is kept; before the first successful request, the fallback is `<name>: --`.
+The native Windows build refreshes each enabled item when it is due and publishes each result as it arrives. Each item runs one request at a time. **Refresh now** requests all enabled API items immediately, with one follow-up refresh queued for each item already running. If a request fails, the cached value is kept. Before the first successful request, the fallback is `<name>: --`.
 
 The built-in item types provide defaults:
 
@@ -231,7 +233,7 @@ Missing values render as `--`. The legacy `jsonPath` item field is accepted as a
 ```text
 Program / App delegate
         │
-        ├── loads config.json and schedules the shortest refresh interval
+        ├── loads config.json and schedules refreshes
         │
         └── Monitor service ──> HTTP requests ──> per-item cache
                                       │
@@ -240,7 +242,7 @@ Program / App delegate
                                                                   └── floating window + tray/menu bar
 ```
 
-Windows starts in `native/WinMain.cpp`, which coordinates the floating window, tray, timers, and settings subprocess. `native/Core.cpp` owns configuration, WinHTTP requests, item caches, image decoding, and templates. The worker exclusively owns the service; immutable results carry a configuration generation so stale updates can be discarded. The C# implementation remains available for the settings helper and managed fallback.
+Windows starts in `native/WinMain.cpp`, which coordinates the floating window, tray, and settings subprocess. `native/Core.cpp` owns configuration, WinHTTP requests, item caches, image decoding, and templates. The scheduler starts work as each item becomes due and publishes snapshots to the UI as results arrive. Results from superseded configurations are discarded. The C# implementation remains available for the settings helper and managed fallback.
 
 The macOS implementation follows the same data flow in native Swift/AppKit. Its app delegate coordinates the menu bar, floating panel, configuration store, startup manager, and monitor service.
 

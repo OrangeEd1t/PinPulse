@@ -19,7 +19,7 @@
     "gpuTemperature": false,
     "networkUpload": false,
     "networkDownload": false,
-    "sensorUrl": "http://127.0.0.1:8085/data.json"
+    "sensorUrl": ""
   },
   "items": [
     {

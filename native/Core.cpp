@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <iomanip>
 #include <locale>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 namespace pinpulse {
 namespace {
@@ -332,14 +334,6 @@ void SaveConfig(const std::wstring& path, const Json& config) {
         if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) throw Error("Replace config");
     } catch (...) { DeleteFileW(temp.c_str()); throw; }
 }
-int PollSeconds(const Json& config) {
-    int interval = Int(config,"refreshSeconds",300,1,86400);
-    if (HardwareEnabled(config)) interval = std::min(interval,Int(config["hardware"],"refreshSeconds",2,1,60));
-    if (config.contains("items") && config["items"].is_array()) for (const auto& item : config["items"]) if (item.is_object() && Bool(item,"enabled",true)) {
-        int own = Int(item,"intervalSeconds",0,0,86400); if (own > 0) interval = std::min(interval, own);
-    }
-    return interval;
-}
 Image::Image(const std::vector<unsigned char>& bytes) {
     IStream* stream = SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size()));
     if (!stream) throw std::runtime_error("Cannot create image stream");
@@ -448,18 +442,18 @@ Response HttpClient::DownloadOnce(const Json& item, int fallbackTimeout, bool st
     }
     return response;
 }
-Content MonitorService::RenderItem(Json item, int timeout, size_t index) {
-    ApplyItemDefaults(item); Content result;
+static Content RenderItem(HttpClient& http, const Json& item, int timeout, size_t index) {
+    Content result;
     if (Lower(String(item,"type")) == "httpstatus") {
         auto started = std::chrono::steady_clock::now();
         try {
-            auto response = http_.Download(item, timeout, true);
+            auto response = http.Download(item, timeout, true);
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
             result.text = ItemName(item,index) + (response.status < 400 ? " OK " + std::to_string(ms) + "ms" : " ERR " + std::to_string(response.status));
         } catch (...) { result.text = ItemName(item,index) + " ERR"; }
         return result;
     }
-    Response response = http_.Download(item, timeout);
+    Response response = http.Download(item, timeout);
     if (response.status >= 400) throw std::runtime_error("HTTP " + std::to_string(response.status));
     if (Lower(response.type).rfind("image/",0) == 0 || ImageSignature(response.bytes)) {
         result.images.push_back(std::make_shared<Image>(response.bytes)); return result;
@@ -491,7 +485,7 @@ Content MonitorService::RenderItem(Json item, int timeout, size_t index) {
         } else {
             // Do not forward API authorization headers to image hosts.
             Json image{{"url",RelativeUrl(String(item,"url"),source)},{"timeoutSeconds",Int(item,"timeoutSeconds",0,0,120)}};
-            auto downloaded = http_.Download(image, timeout);
+            auto downloaded = http.Download(image, timeout);
             if (downloaded.status >= 400) throw std::runtime_error("Image request failed");
             bytes = std::move(downloaded.bytes);
         }
@@ -716,40 +710,199 @@ std::string RenderDisplay(const Json& config, const std::vector<std::string>& al
     return text;
 }
 
-Content MonitorService::Fetch(const Json& config) {
-    Content result; std::set<std::string> active; std::vector<std::string> parts, layoutKeys;
-    auto now = std::chrono::steady_clock::now();
-    if (config.contains("items") && config["items"].is_array()) for (size_t i = 0; i < config["items"].size(); ++i) {
-        const auto& item = config["items"][i]; if (!item.is_object() || !Bool(item,"enabled",true)) continue;
-        std::string id = ItemId(item,i); active.insert(id);
-        int interval = Int(item,"intervalSeconds",0,0,86400); if (!interval) interval = Int(config,"refreshSeconds",300,1,86400);
-        auto cached = cache_.find(id);
-        if (cached == cache_.end() || cached->second.source != item || now - cached->second.attempted >= std::chrono::seconds(interval)) {
-            Cache updated; updated.source = item; updated.attempted = now;
-            try { updated.content = RenderItem(item,Int(config,"requestTimeoutSeconds",10,1,120),i); }
-            catch (...) {
-                if (cached != cache_.end() && cached->second.source == item) updated.content = cached->second.content;
-                else updated.content.text = ItemName(item,i) + ": --";
-            }
-            cache_[id] = std::move(updated); cached = cache_.find(id);
-        }
-        parts.push_back(cached->second.content.text);
-        layoutKeys.push_back("item:"+id);
-        Json previewSource = item; ApplyItemDefaults(previewSource);
-        result.previewTemplates["item:"+id] = String(previewSource,"template");
-        if (!IsDisplayFieldExcluded(config,"item:"+id))
-            result.images.insert(result.images.end(),cached->second.content.images.begin(),cached->second.content.images.end());
+namespace {
+using RefreshClock = std::chrono::steady_clock;
+using RefreshTime = RefreshClock::time_point;
+
+template<class Result>
+class RefreshJob {
+    std::unique_ptr<HttpClient> http_;
+    std::thread worker_;
+    std::future<Result> pending_;
+
+public:
+    const Json source;
+    RefreshTime attempted = RefreshTime::min();
+    Result result;
+    bool refreshAgain = false;
+
+    explicit RefreshJob(Json source, Result initial = {})
+        : source(std::move(source)), result(std::move(initial)) {}
+    ~RefreshJob() { Cancel(); if (worker_.joinable()) worker_.join(); }
+
+    void Cancel() { if (http_) http_->Stop(); }
+    bool Running() const { return pending_.valid(); }
+    RefreshTime Due(std::chrono::seconds interval) const {
+        if (Running()) return RefreshTime::max();
+        if (refreshAgain || attempted == RefreshTime::min()) return RefreshTime::min();
+        return attempted + interval;
     }
-    for (auto it = cache_.begin(); it != cache_.end();) if (!active.count(it->first)) it = cache_.erase(it); else ++it;
-    auto hardware = hardware_.Read(config,http_);
-    parts.insert(parts.end(),hardware.begin(),hardware.end());
-    const char* metrics[] = {"cpuUsage","cpuTemperature","memoryUsage","memoryUsed","memoryTemperature","gpuUsage","gpuMemoryUsed","gpuTemperature","networkUpload","networkDownload"};
-    if (config.contains("hardware") && config["hardware"].is_object())
-        for (const char* metric : metrics) if (Bool(config["hardware"],metric,false)) layoutKeys.push_back(std::string("hardware:")+metric);
-    if (parts.empty()) throw std::runtime_error("No enabled data items");
-    result.text = RenderDisplay(config,layoutKeys,parts,&result.gridRows);
-    for (size_t i = 0; i < layoutKeys.size(); ++i) if (!IsDisplayFieldExcluded(config,layoutKeys[i])) result.wrapItems.push_back(parts[i]);
-    for (size_t i = 0; i < layoutKeys.size(); ++i) result.previewValues[layoutKeys[i]] = parts[i];
-    return result;
+
+    void Collect(bool wait = false) {
+        if (!Running() || (!wait && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
+        worker_.join();
+        try { result = pending_.get(); }
+        catch (...) {} // Retain the last successful reading.
+    }
+
+    template<class Work>
+    void Start(RefreshTime now, const std::function<void()>& wake, Work work) {
+        attempted = now;
+        refreshAgain = false;
+        try {
+            if (!http_) http_ = std::make_unique<HttpClient>();
+            std::packaged_task<Result()> task([http = http_.get(), work = std::move(work)] { return work(*http); });
+            auto pending = task.get_future();
+            worker_ = std::thread([task = std::move(task), wake]() mutable {
+                const HRESULT com = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                task();
+                if (SUCCEEDED(com)) CoUninitialize();
+                if (wake) wake();
+            });
+            pending_ = std::move(pending);
+        } catch (const std::runtime_error&) {} // Try again on the next scheduled refresh.
+    }
+};
+
+template<class Job>
+void Retire(std::unique_ptr<Job> job, std::vector<std::unique_ptr<Job>>& retired) {
+    if (!job || !job->Running()) return;
+    job->Cancel();
+    retired.push_back(std::move(job));
 }
+
+template<class Job>
+void Reap(std::vector<std::unique_ptr<Job>>& retired) {
+    retired.erase(std::remove_if(retired.begin(),retired.end(),[](auto& job) {
+        job->Collect();
+        return !job->Running();
+    }),retired.end());
+}
+
+using ApiJob = RefreshJob<Content>;
+struct HardwareJob : RefreshJob<std::vector<std::string>> {
+    // The sampling state is only accessed by the hardware job, and outlives that job's thread.
+    std::shared_ptr<HardwareMonitor> monitor = std::make_shared<HardwareMonitor>();
+    using RefreshJob::RefreshJob;
+};
+}
+
+struct MonitorService::State {
+    explicit State(std::function<void()> wake) : wake(std::move(wake)) {}
+
+    std::function<void()> wake;
+    RefreshTime next = RefreshTime::max();
+    using CacheKey = std::pair<std::string,size_t>;
+    std::map<CacheKey,std::unique_ptr<ApiJob>> items;
+    std::vector<std::unique_ptr<ApiJob>> retiredItems;
+    std::unique_ptr<HardwareJob> hardware;
+    std::vector<std::unique_ptr<HardwareJob>> retiredHardware;
+
+    Content Refresh(const Json& config, bool forceApiRefresh, bool wait) {
+        Reap(retiredItems);
+        Reap(retiredHardware);
+        next = RefreshTime::max();
+        const auto now = RefreshClock::now();
+
+        Json hardwareConfig;
+        if (HardwareEnabled(config))
+            hardwareConfig = Json{{"hardware",config["hardware"]},{"language",String(config,"language","zh-CN")}};
+        if (hardware && hardware->source != hardwareConfig) Retire(std::move(hardware),retiredHardware);
+        if (!hardwareConfig.is_null()) {
+            if (!hardware) hardware = std::make_unique<HardwareJob>(std::move(hardwareConfig));
+            hardware->Collect();
+            const auto interval = std::chrono::seconds(Int(hardware->source["hardware"],"refreshSeconds",2,1,60));
+            if (hardware->Due(interval) <= now) {
+                hardware->Start(now,wake,[monitor = hardware->monitor, source = hardware->source](HttpClient& http) {
+                    return monitor->Read(source,http);
+                });
+            }
+            next = std::min(next,hardware->Due(interval));
+        }
+
+        std::set<CacheKey> active;
+        std::map<std::string,size_t> occurrences;
+        std::vector<std::pair<std::string,ApiJob*>> ordered;
+        const int defaultInterval = Int(config,"refreshSeconds",300,1,86400);
+        const int defaultTimeout = Int(config,"requestTimeoutSeconds",10,1,120);
+        if (config.contains("items") && config["items"].is_array()) for (size_t i = 0; i < config["items"].size(); ++i) {
+            const auto& item = config["items"][i];
+            if (!item.is_object() || !Bool(item,"enabled",true)) continue;
+            const std::string id = ItemId(item,i);
+            const CacheKey key{id,occurrences[id]++};
+            active.insert(key);
+            Json source = item;
+            ApplyItemDefaults(source);
+            source["name"] = ItemName(source,i);
+
+            auto& job = items[key];
+            if (job && job->source != source) Retire(std::move(job),retiredItems);
+            if (!job) {
+                Content placeholder;
+                placeholder.text = ItemName(item,i) + ": --";
+                job = std::make_unique<ApiJob>(std::move(source),std::move(placeholder));
+            }
+            job->Collect();
+            job->refreshAgain |= forceApiRefresh;
+            int seconds = Int(item,"intervalSeconds",0,0,86400);
+            const auto interval = std::chrono::seconds(seconds ? seconds : defaultInterval);
+            if (job->Due(interval) <= now) {
+                job->Start(now,wake,[source = job->source, defaultTimeout, i](HttpClient& http) {
+                    return RenderItem(http,source,defaultTimeout,i);
+                });
+            }
+            next = std::min(next,job->Due(interval));
+            ordered.emplace_back(id,job.get());
+        }
+        for (auto it = items.begin(); it != items.end();) {
+            if (active.count(it->first)) { ++it; continue; }
+            Retire(std::move(it->second),retiredItems);
+            it = items.erase(it);
+        }
+
+        Content result;
+        std::vector<std::string> parts, layoutKeys;
+        for (const auto& [id, job] : ordered) {
+            if (wait) job->Collect(true);
+            const auto field = "item:" + id;
+            parts.push_back(job->result.text);
+            layoutKeys.push_back(field);
+            result.previewTemplates[field] = String(job->source,"template");
+            if (!IsDisplayFieldExcluded(config,field))
+                result.images.insert(result.images.end(),job->result.images.begin(),job->result.images.end());
+        }
+        if (hardware) {
+            if (wait) hardware->Collect(true);
+            const auto& readings = hardware->result;
+            if (!readings.empty()) {
+                parts.insert(parts.end(),readings.begin(),readings.end());
+                const char* metrics[] = {"cpuUsage","cpuTemperature","memoryUsage","memoryUsed","memoryTemperature","gpuUsage","gpuMemoryUsed","gpuTemperature","networkUpload","networkDownload"};
+                for (const char* metric : metrics) if (Bool(config["hardware"],metric,false))
+                    layoutKeys.push_back(std::string("hardware:")+metric);
+            }
+        }
+        if (parts.empty() && !hardware) throw std::runtime_error("No enabled data items");
+        result.text = RenderDisplay(config,layoutKeys,parts,&result.gridRows);
+        for (size_t i = 0; i < layoutKeys.size(); ++i) {
+            if (!IsDisplayFieldExcluded(config,layoutKeys[i])) result.wrapItems.push_back(parts[i]);
+            result.previewValues[layoutKeys[i]] = parts[i];
+        }
+        return result;
+    }
+};
+
+MonitorService::MonitorService(std::function<void()> wake) : state_(std::make_unique<State>(std::move(wake))) {}
+MonitorService::~MonitorService() { Stop(); }
+void MonitorService::Stop() {
+    for (auto& entry : state_->items) entry.second->Cancel();
+    if (state_->hardware) state_->hardware->Cancel();
+    state_->items.clear();
+    state_->hardware.reset();
+    state_->retiredItems.clear();
+    state_->retiredHardware.clear();
+}
+Content MonitorService::Update(const Json& config, bool forceApiRefresh) { return state_->Refresh(config,forceApiRefresh,false); }
+Content MonitorService::Fetch(const Json& config, bool forceApiRefresh) { return state_->Refresh(config,forceApiRefresh,true); }
+RefreshTime MonitorService::NextRefresh() const { return state_->next; }
+size_t MonitorService::CacheSize() const { return state_->items.size(); }
 }

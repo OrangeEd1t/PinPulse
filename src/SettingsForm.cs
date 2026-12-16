@@ -379,7 +379,8 @@ namespace PinPulse
                 return;
             }
 
-            if (hardwareConfig.IsEnabled("cpuTemperature") || hardwareConfig.IsEnabled("memoryTemperature") || hardwareConfig.IsEnabled("gpuTemperature"))
+            if (hardwareConfig.SensorUrl.Length > 0 &&
+                (hardwareConfig.IsEnabled("cpuTemperature") || hardwareConfig.IsEnabled("memoryTemperature") || hardwareConfig.IsEnabled("gpuTemperature")))
             {
                 Uri sensorUri;
                 if (!Uri.TryCreate(hardwareConfig.SensorUrl, UriKind.Absolute, out sensorUri) ||

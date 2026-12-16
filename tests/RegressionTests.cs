@@ -809,7 +809,8 @@ namespace PinPulse
                     Check(boxes.Count == 10 && boxes["cpuTemperature"].Checked && !boxes["gpuUsage"].Checked && boxes["networkUpload"].Checked && !boxes["networkDownload"].Checked, "hardware settings restore selection");
                     boxes["gpuUsage"].Checked = true;
                     var read = typeof(SettingsForm).GetMethod("ReadHardwareConfig", BindingFlags.NonPublic | BindingFlags.Instance);
-                    Check(((HardwareConfig)read.Invoke(settings, null)).IsEnabled("gpuUsage"), "hardware settings capture selection");
+                    var edited = (HardwareConfig)read.Invoke(settings, null);
+                    Check(edited.IsEnabled("gpuUsage") && edited.SensorUrl.Length == 0, "hardware settings capture selection with built-in temperature source");
                     typeof(SettingsForm).GetMethod("SelectSettingsPage", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(settings, new object[] { 4 });
                     settings.Show(); Application.DoEvents();
                     using (Bitmap bitmap = new Bitmap(settings.Width, settings.Height))
@@ -839,6 +840,11 @@ namespace PinPulse
             service.FetchAsync(config).Result.ToString();
             Check(cache.Count == 1 && cache.Contains("second"), "removed item cache evicted");
             object cached = cache["second"];
+            service.FetchAsync(config).Wait();
+            Check(ReferenceEquals(cached, cache["second"]), "scheduled refresh reuses a fresh cache entry");
+            service.FetchAsync(config, true).Wait();
+            Check(!ReferenceEquals(cached, cache["second"]), "manual refresh fetches before the interval expires");
+            cached = cache["second"];
             var lastFetched = cached.GetType().GetField("LastFetched");
             lastFetched.SetValue(cached, DateTime.Now.AddDays(-1));
             item.Type = ApiItemConfig.TypeCustomApi;

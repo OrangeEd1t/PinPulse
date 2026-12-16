@@ -31,7 +31,6 @@ std::string String(const Json& object, const char* name, const std::string& fall
 bool Bool(const Json& object, const char* name, bool fallback);
 std::string ItemId(const Json& item, size_t index);
 std::string ItemName(const Json& item, size_t index);
-int PollSeconds(const Json& config);
 bool HardwareEnabled(const Json& config);
 // Returns only recognized temperature sensors, in Celsius; absent sensors stay absent.
 Json ParseTemperatures(const Json& tree);
@@ -94,22 +93,19 @@ public:
     HttpClient(const HttpClient&) = delete;
     HttpClient& operator=(const HttpClient&) = delete;
     void Stop();
+    bool Stopping() const { return stopping_; }
     Response Download(const Json& item, int fallbackTimeout, bool statusOnly = false);
 };
 class MonitorService {
-    struct Cache {
-        Json source;
-        Content content;
-        std::chrono::steady_clock::time_point attempted;
-    };
-    std::map<std::string, Cache> cache_;
-    HttpClient http_;
-    HardwareMonitor hardware_;
+    struct State;
+    std::unique_ptr<State> state_;
 public:
-    void Stop() { http_.Stop(); }
-    Content Fetch(const Json& config);
-    size_t CacheSize() const { return cache_.size(); }
-private:
-    Content RenderItem(Json item, int timeout, size_t index);
+    explicit MonitorService(std::function<void()> onCompletion = {});
+    ~MonitorService();
+    void Stop();
+    Content Update(const Json& config, bool forceApiRefresh = false);
+    std::chrono::steady_clock::time_point NextRefresh() const;
+    Content Fetch(const Json& config, bool forceApiRefresh = false);
+    size_t CacheSize() const;
 };
 }

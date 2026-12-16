@@ -13,7 +13,8 @@ namespace PinPulse
         public static readonly string[] Metrics = { "cpuUsage", "cpuTemperature", "memoryUsage", "memoryUsed", "memoryTemperature", "gpuUsage", "gpuMemoryUsed", "gpuTemperature", "networkUpload", "networkDownload" };
         public readonly Dictionary<string, bool> MetricsEnabled = new Dictionary<string, bool>();
         public int RefreshSeconds = 2;
-        public string SensorUrl = "http://127.0.0.1:8085/data.json";
+        internal const string LegacySensorUrl = "http://127.0.0.1:8085/data.json";
+        public string SensorUrl = "";
         public bool IsEnabled(string key) { bool value; return MetricsEnabled.TryGetValue(key, out value) && value; }
         public bool AnyEnabled { get { foreach (string key in Metrics) if (IsEnabled(key)) return true; return false; } }
         public Dictionary<string, object> ToDictionary()
@@ -39,7 +40,7 @@ namespace PinPulse
         }
     }
 
-    internal sealed class HardwareMonitor
+    internal sealed class HardwareMonitor : IDisposable
     {
         private string options;
         private long sampled;
@@ -48,6 +49,10 @@ namespace PinPulse
         private SafePdhQuery query;
         private IntPtr gpu, gpuMemory, upload, download;
         private Dictionary<string, double> values = new Dictionary<string, double>();
+        private readonly object temperatureLock = new object();
+        private TemperatureSampler temperatureSampler;
+        private bool disposed;
+        private long retryTemperaturesAt;
 
         public List<string> Read(AppConfig config)
         {
@@ -103,18 +108,7 @@ namespace PinPulse
                     Set("gpuUsage", ReadCounter(gpu, true)); Set("gpuMemoryUsed", ReadCounter(gpuMemory, false, 1024.0 * 1024 * 1024));
                     Set("networkUpload", ReadCounter(upload, false)); Set("networkDownload", ReadCounter(download, false));
                 }
-                if (hardware.IsEnabled("cpuTemperature") || hardware.IsEnabled("memoryTemperature") || hardware.IsEnabled("gpuTemperature"))
-                {
-                    try
-                    {
-                        ApiItemConfig item = new ApiItemConfig(); item.Url = hardware.SensorUrl; item.TimeoutSeconds = 1;
-                        string contentType;
-                        byte[] bytes = MonitorService.DownloadBytes(item, 1, out contentType);
-                        JavaScriptSerializer serializer = new JavaScriptSerializer(); serializer.MaxJsonLength = 10 * 1024 * 1024; serializer.RecursionLimit = 128;
-                        foreach (var pair in ParseTemperatures(serializer.DeserializeObject(System.Text.Encoding.UTF8.GetString(bytes)))) values[pair.Key] = pair.Value;
-                    }
-                    catch { } // Missing sensors/provider must not prevent other metrics from updating.
-                }
+                ReadTemperatures(hardware);
             }
             foreach (string key in HardwareConfig.Metrics) if (hardware.IsEnabled(key))
             {
@@ -146,6 +140,65 @@ namespace PinPulse
         {
             if (query != null) query.Dispose(); query = null; gpu = gpuMemory = upload = download = IntPtr.Zero;
             options = null; hasSample = cpuReady = false; values.Clear();
+            lock (temperatureLock)
+            {
+                if (temperatureSampler != null) temperatureSampler.Dispose();
+                temperatureSampler = null;
+                retryTemperaturesAt = 0;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (temperatureLock)
+            {
+                disposed = true;
+                if (temperatureSampler != null) temperatureSampler.Dispose();
+                temperatureSampler = null;
+            }
+        }
+
+        private void ReadTemperatures(HardwareConfig hardware)
+        {
+            int metrics = 0;
+            for (int i = 0; i < TemperatureSampler.Keys.Length; i++)
+                if (hardware.IsEnabled(TemperatureSampler.Keys[i])) metrics |= 1 << i;
+            if (metrics == 0) return;
+
+            string url = (hardware.SensorUrl ?? "").Trim();
+            if (url.Length == 0 || url == HardwareConfig.LegacySensorUrl)
+            {
+                lock (temperatureLock)
+                {
+                    if (!disposed && Stopwatch.GetTimestamp() >= retryTemperaturesAt)
+                    {
+                        try
+                        {
+                            if (temperatureSampler == null) temperatureSampler = new TemperatureSampler(metrics);
+                            foreach (var pair in temperatureSampler.Read()) values[pair.Key] = pair.Value;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (temperatureSampler != null) temperatureSampler.Dispose();
+                            temperatureSampler = null;
+                            retryTemperaturesAt = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
+                            Program.LogException(ex, "Sampling hardware temperatures");
+                        }
+                    }
+                }
+            }
+            if (url.Length == 0 || Array.TrueForAll(TemperatureSampler.Keys, key => !hardware.IsEnabled(key) || values.ContainsKey(key))) return;
+
+            try
+            {
+                var item = new ApiItemConfig { Url = url, TimeoutSeconds = 1 };
+                string contentType;
+                byte[] bytes = MonitorService.DownloadBytes(item, 1, out contentType);
+                var serializer = new JavaScriptSerializer { MaxJsonLength = 10 * 1024 * 1024, RecursionLimit = 128 };
+                foreach (var pair in ParseTemperatures(serializer.DeserializeObject(System.Text.Encoding.UTF8.GetString(bytes))))
+                    if (!values.ContainsKey(pair.Key)) values.Add(pair.Key, pair.Value);
+            }
+            catch { } // Missing sensors/provider must not prevent other metrics from updating.
         }
         internal static Dictionary<string, double> ParseTemperatures(object tree)
         {

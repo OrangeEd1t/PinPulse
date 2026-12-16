@@ -12,6 +12,7 @@ final class PinPulseApp: NSObject, NSApplicationDelegate {
     private var config = AppConfig.defaults()
     private var refreshTimer: Timer?
     private var isRefreshing = false
+    private var pendingForceApiRefresh = false
     private var currentText = "BTC --   ETH --"
     private var statusItem: NSStatusItem?
     private var monitorWindow: MonitorWindowController?
@@ -44,13 +45,14 @@ final class PinPulseApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func refreshData() {
+    private func refreshData(forceApiRefresh: Bool = false) {
         if isRefreshing {
+            pendingForceApiRefresh = pendingForceApiRefresh || forceApiRefresh
             return
         }
 
         isRefreshing = true
-        monitorService.fetch(config: config) { [weak self] result in
+        monitorService.fetch(config: config, forceApiRefresh: forceApiRefresh) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else {
                     return
@@ -62,6 +64,10 @@ final class PinPulseApp: NSObject, NSApplicationDelegate {
                     self.show(text: text, isError: false)
                 case .failure:
                     self.show(text: self.localized("ApiError"), isError: true)
+                }
+                if self.pendingForceApiRefresh {
+                    self.pendingForceApiRefresh = false
+                    self.refreshData(forceApiRefresh: true)
                 }
             }
         }
@@ -103,7 +109,7 @@ final class PinPulseApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func refreshNow() {
-        refreshData()
+        refreshData(forceApiRefresh: true)
     }
 
     @objc private func reloadConfig() {
@@ -936,10 +942,10 @@ private final class MonitorService {
 
     private var cache: [String: CachedItem] = [:]
 
-    func fetch(config: AppConfig, completion: @escaping (Result<String, Error>) -> Void) {
+    func fetch(config: AppConfig, forceApiRefresh: Bool, completion: @escaping (Result<String, Error>) -> Void) {
         DispatchQueue.global(qos: .utility).async {
             do {
-                let text = try self.fetchConfiguredItems(config: config)
+                let text = try self.fetchConfiguredItems(config: config, forceApiRefresh: forceApiRefresh)
                 completion(.success(text))
             } catch {
                 completion(.failure(error))
@@ -947,7 +953,7 @@ private final class MonitorService {
         }
     }
 
-    private func fetchConfiguredItems(config: AppConfig) throws -> String {
+    private func fetchConfiguredItems(config: AppConfig, forceApiRefresh: Bool) throws -> String {
         var parts: [String] = []
         let now = Date()
         for (index, var item) in config.items.enumerated() where item.enabled {
@@ -955,7 +961,7 @@ private final class MonitorService {
             let id = item.effectiveId(index)
             let interval = item.intervalSeconds > 0 ? item.intervalSeconds : config.refreshSeconds
             let cached = cache[id]
-            let shouldFetch = cached == nil || cached!.fetchedAt.addingTimeInterval(TimeInterval(interval)) <= now
+            let shouldFetch = forceApiRefresh || cached == nil || cached!.fetchedAt.addingTimeInterval(TimeInterval(interval)) <= now
 
             if shouldFetch {
                 do {

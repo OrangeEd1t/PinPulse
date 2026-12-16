@@ -11,6 +11,118 @@ namespace {
 const char* keys[] = {"cpuUsage","cpuTemperature","memoryUsage","memoryUsed","memoryTemperature","gpuUsage","gpuMemoryUsed","gpuTemperature","networkUpload","networkDownload"};
 const char* english[] = {"CPU","CPU temp","RAM","RAM used","RAM temp","GPU","VRAM used","GPU temp",u8"↑",u8"↓"};
 const char* chinese[] = {"CPU",u8"CPU 温度",u8"内存",u8"已用内存",u8"内存温度","GPU",u8"已用显存",u8"GPU 温度",u8"↑",u8"↓"};
+constexpr const char* temperatureKeys[] = {"cpuTemperature", "memoryTemperature", "gpuTemperature"};
+constexpr const char* legacySensorUrl = "http://127.0.0.1:8085/data.json";
+
+struct PipeHandle {
+    HANDLE value = nullptr;
+    ~PipeHandle() { Reset(); }
+    void Reset() { if (value) CloseHandle(value); value = nullptr; }
+};
+
+class TemperatureWorker {
+    using Clock = std::chrono::steady_clock;
+    PipeHandle process_, output_, input_;
+    Clock::time_point retryAt_{}, requestDeadline_{};
+    std::string line_;
+
+    bool Start(int metrics) {
+        wchar_t path[32768];
+        DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+        if (!length || length >= std::size(path)) return false;
+        std::wstring helper(path, length);
+        helper.resize(helper.find_last_of(L"\\/") + 1);
+        helper += L"PinPulse.Settings.exe";
+        std::wstring command = L"\"" + helper + L"\" --temperature-sensors " + std::to_wstring(metrics);
+
+        PipeHandle childInput, childOutput, parentInput, parentOutput;
+        SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+        if (!CreatePipe(&childInput.value, &parentInput.value, &security, 0) ||
+            !CreatePipe(&parentOutput.value, &childOutput.value, &security, 0) ||
+            !SetHandleInformation(parentInput.value, HANDLE_FLAG_INHERIT, 0) ||
+            !SetHandleInformation(parentOutput.value, HANDLE_FLAG_INHERIT, 0)) return false;
+
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = childInput.value;
+        startup.StartupInfo.hStdOutput = childOutput.value;
+        startup.StartupInfo.hStdError = childOutput.value;
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        if (!bytes) return false;
+        std::vector<unsigned char> attributes(bytes);
+        startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes)) return false;
+        HANDLE inherited[] = {childInput.value, childOutput.value};
+        PROCESS_INFORMATION process{};
+        BOOL started = UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherited, sizeof(inherited), nullptr, nullptr) && CreateProcessW(helper.c_str(), command.data(),
+            nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr,
+            &startup.StartupInfo, &process);
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+        if (!started) return false;
+        CloseHandle(process.hThread);
+        process_.value = process.hProcess;
+        std::swap(input_.value, parentInput.value);
+        std::swap(output_.value, parentOutput.value);
+        return true;
+    }
+
+    bool SendRequest() {
+        DWORD written;
+        if (!WriteFile(input_.value, "S", 1, &written, nullptr) || written != 1) return false;
+        requestDeadline_ = Clock::now() + std::chrono::seconds(20);
+        return true;
+    }
+
+    Json ReadLine(const HttpClient& http) {
+        // An initial hardware probe can take several refreshes. Keep its request in flight.
+        const auto deadline = std::min(requestDeadline_, Clock::now() + std::chrono::milliseconds(250));
+        do {
+            if (http.Stopping()) return nullptr;
+            DWORD available = 0;
+            if (!PeekNamedPipe(output_.value, nullptr, 0, nullptr, &available, nullptr)) return nullptr;
+            if (available) {
+                char buffer[256];
+                DWORD count;
+                if (!ReadFile(output_.value, buffer, std::min<DWORD>(available, sizeof(buffer)), &count, nullptr)) return nullptr;
+                line_.append(buffer, count);
+                const auto end = line_.find('\n');
+                if (end != std::string::npos) {
+                    auto sample = Json::parse(line_.substr(0, end), nullptr, false);
+                    line_.clear();
+                    requestDeadline_ = {};
+                    return sample.is_object() ? std::move(sample) : Json(nullptr);
+                }
+                if (line_.size() > sizeof(buffer)) return nullptr;
+            } else if (Clock::now() < deadline) Sleep(15);
+        } while (Clock::now() < deadline);
+        return http.Stopping() || Clock::now() >= requestDeadline_ ? Json(nullptr) : Json::object();
+    }
+
+public:
+    Json Read(int metrics, const HttpClient& http) {
+        if (http.Stopping() || Clock::now() < retryAt_) return Json::object();
+        bool starting = !input_.value;
+        if (starting && process_.value) {
+            if (WaitForSingleObject(process_.value, 0) == WAIT_TIMEOUT) return Json::object();
+            process_.Reset();
+        }
+        if ((!starting || Start(metrics)) && (requestDeadline_ != Clock::time_point{} || SendRequest())) {
+            auto sample = ReadLine(http);
+            if (sample.is_object()) return sample;
+        }
+        // Closing the request pipe lets the helper close its sensor session and exit.
+        input_.Reset();
+        output_.Reset();
+        requestDeadline_ = {};
+        line_.clear();
+        retryAt_ = Clock::now() + std::chrono::seconds(15);
+        return Json::object();
+    }
+};
+
 const Json& Options(const Json& config) {
     static const Json empty = Json::object();
     auto it = config.find("hardware");
@@ -84,7 +196,7 @@ Json ParseTemperatures(const Json& tree) {
 }
 struct HardwareMonitor::State {
     Json options, values = Json::object();
-    std::chrono::steady_clock::time_point sampled{};
+    TemperatureWorker temperatureWorker;
     ULONGLONG idle = 0, total = 0;
     bool cpuReady = false;
     PDH_HQUERY query = nullptr;
@@ -108,38 +220,53 @@ std::vector<std::string> HardwareMonitor::Read(const Json& config, HttpClient& h
             }
         }
     }
-    auto& s = *state_; auto now = std::chrono::steady_clock::now();
-    if (s.sampled == std::chrono::steady_clock::time_point{} || now-s.sampled >= std::chrono::seconds(Int(options,"refreshSeconds",2,1,60))) {
-        s.sampled = now; s.values = Json::object();
-        auto set = [&](const char* key,double value) { if (std::isfinite(value)) s.values[key] = value; };
-        if (Bool(options,"cpuUsage",false)) {
-            FILETIME idle,kernel,user;
-            if (GetSystemTimes(&idle,&kernel,&user)) {
-                auto i = Ticks(idle), t = Ticks(kernel)+Ticks(user);
-                if (s.cpuReady && t > s.total && i >= s.idle) set("cpuUsage",std::clamp(100.0*(1.0-static_cast<double>(i-s.idle)/(t-s.total)),0.0,100.0));
-                s.idle = i; s.total = t; s.cpuReady = true;
-            } else s.cpuReady = false;
+    auto& s = *state_;
+    s.values = Json::object();
+    auto set = [&](const char* key,double value) { if (std::isfinite(value)) s.values[key] = value; };
+    if (Bool(options,"cpuUsage",false)) {
+        FILETIME idle,kernel,user;
+        if (GetSystemTimes(&idle,&kernel,&user)) {
+            auto i = Ticks(idle), t = Ticks(kernel)+Ticks(user);
+            if (s.cpuReady && t > s.total && i >= s.idle) set("cpuUsage",std::clamp(100.0*(1.0-static_cast<double>(i-s.idle)/(t-s.total)),0.0,100.0));
+            s.idle = i; s.total = t; s.cpuReady = true;
+        } else s.cpuReady = false;
+    }
+    if (Bool(options,"memoryUsage",false) || Bool(options,"memoryUsed",false)) {
+        MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
+        if (GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys) {
+            set("memoryUsage",100.0*(memory.ullTotalPhys-memory.ullAvailPhys)/memory.ullTotalPhys);
+            set("memoryUsed",(memory.ullTotalPhys-memory.ullAvailPhys)/(1024.0*1024*1024));
+            set("memoryTotal",memory.ullTotalPhys/(1024.0*1024*1024));
         }
-        if (Bool(options,"memoryUsage",false) || Bool(options,"memoryUsed",false)) {
-            MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
-            if (GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys) {
-                set("memoryUsage",100.0*(memory.ullTotalPhys-memory.ullAvailPhys)/memory.ullTotalPhys);
-                set("memoryUsed",(memory.ullTotalPhys-memory.ullAvailPhys)/(1024.0*1024*1024));
-                set("memoryTotal",memory.ullTotalPhys/(1024.0*1024*1024));
+    }
+    if (s.query && PdhCollectQueryData(s.query) == ERROR_SUCCESS) {
+        set("gpuUsage",ReadCounter(s.gpu,true)); set("gpuMemoryUsed",ReadCounter(s.memory,false,1024.0*1024*1024));
+        set("networkUpload",ReadCounter(s.upload,false)); set("networkDownload",ReadCounter(s.download,false));
+    }
+    int temperatureMetrics = 0;
+    for (size_t i = 0; i < std::size(temperatureKeys); ++i)
+        if (Bool(options, temperatureKeys[i], false)) temperatureMetrics |= 1 << i;
+    const auto sensorUrl = String(options, "sensorUrl");
+    if (temperatureMetrics && (sensorUrl.empty() || sensorUrl == legacySensorUrl)) {
+        auto sample = s.temperatureWorker.Read(temperatureMetrics, http);
+        for (size_t i = 0; i < std::size(temperatureKeys); ++i) {
+            const auto key = temperatureKeys[i];
+            auto it = sample.find(key);
+            if (it != sample.end() && it->is_number()) {
+                double value = it->get<double>();
+                if (value >= -20 && value <= 150) set(key, value);
             }
         }
-        if (s.query && PdhCollectQueryData(s.query) == ERROR_SUCCESS) {
-            set("gpuUsage",ReadCounter(s.gpu,true)); set("gpuMemoryUsed",ReadCounter(s.memory,false,1024.0*1024*1024));
-            set("networkUpload",ReadCounter(s.upload,false)); set("networkDownload",ReadCounter(s.download,false));
-        }
-        if (Bool(options,"cpuTemperature",false) || Bool(options,"memoryTemperature",false) || Bool(options,"gpuTemperature",false)) {
-            try {
-                Json request{{"url",String(options,"sensorUrl","http://127.0.0.1:8085/data.json")},{"timeoutSeconds",1}};
-                auto response = http.Download(request,1);
-                auto temperatures = ParseTemperatures(Json::parse(response.bytes));
-                for (auto it = temperatures.begin(); it != temperatures.end(); ++it) s.values[it.key()] = it.value();
-            } catch (...) {} // Never retain a stale temperature when the provider stops.
-        }
+    }
+    if (temperatureMetrics && !sensorUrl.empty() && std::any_of(std::begin(temperatureKeys), std::end(temperatureKeys),
+        [&](const char* key) { return Bool(options, key, false) && !s.values.contains(key); })) {
+        try {
+            Json request{{"url",sensorUrl},{"timeoutSeconds",1}};
+            auto response = http.Download(request,1);
+            auto temperatures = ParseTemperatures(Json::parse(response.bytes));
+            for (auto it = temperatures.begin(); it != temperatures.end(); ++it)
+                if (!s.values.contains(it.key())) s.values[it.key()] = it.value();
+        } catch (...) {} // Never retain a stale temperature when the provider stops.
     }
     bool en = String(config,"language","zh-CN").rfind("en",0) == 0;
     for (size_t i = 0; i < std::size(keys); ++i) if (Bool(options,keys[i],false)) {

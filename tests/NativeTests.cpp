@@ -102,7 +102,6 @@ void NetworkTests(const std::string& base) {
     Json hardwareOnly{{"language","en-US"},{"items",Json::array()},{"displayTemplate","[{count}] {items}"},
         {"hardware",Json{{"memoryUsage",true},{"memoryUsed",true},{"cpuUsage",true},{"gpuUsage",true},{"gpuMemoryUsed",true},{"refreshSeconds",1}}}};
     Check(!HardwareEnabled(config) && HardwareEnabled(hardwareOnly),"hardware opt-in");
-    Check(PollSeconds(hardwareOnly) == 1,"hardware poll interval");
     MonitorService hardwareService;
     auto first = hardwareService.Fetch(hardwareOnly).text;
     Check(first.find("[5] CPU --") == 0 && first.find("RAM used ") != std::string::npos && first.find(" GiB") != std::string::npos,"hardware-only content and memory readings");
@@ -141,7 +140,19 @@ void NetworkTests(const std::string& base) {
     Check(service.Fetch(config).text == "[1] 42","initial cache result");
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     Check(service.Fetch(config).text == "[1] 42","failed request retains successful cache");
-    config["items"][0] = Item(base+"/image","");
+    auto refreshItem = Item(base+"/refresh","${$.value}");
+    refreshItem["intervalSeconds"] = 3600;
+    auto disabledItem = refreshItem;
+    disabledItem["id"] = "disabled";
+    disabledItem["enabled"] = false;
+    config["items"] = Json::array({refreshItem,disabledItem});
+    Check(service.Fetch(config).text == "[1] 1","initial refresh fixture value");
+    Check(service.Fetch(config).text == "[1] 1","scheduled refresh skips items that are not due");
+    Check(service.Fetch(config,true).text == "[1] 2","manual refresh fetches enabled items before they are due");
+    Check(service.Fetch(config,true).text == "[1] 2","failed manual refresh preserves the last successful value");
+    Check(service.Fetch(config).text == "[1] 2","scheduled refresh still observes the interval after manual refresh");
+    Check(service.Fetch(config,true).text == "[1] 4","another manual refresh can recover before the interval expires");
+    config["items"] = Json::array({Item(base+"/image","")});
     auto image = service.Fetch(config);
     Check(image.images.size() == 1 && image.images[0]->bitmap->GetWidth() == 16,"direct image decoded");
     Check(service.Fetch(config).images[0] == image.images[0],"decoded image cache shared");
@@ -168,10 +179,47 @@ void NetworkTests(const std::string& base) {
     Check(service.CacheSize() == 0,"disabled cache evicted");
     config["items"] = Json::array({Item(base+"/slow","")});
     MonitorService cancellable;
-    std::thread worker([&]{ try { cancellable.Fetch(config); } catch (...) {} });
+    cancellable.Update(config);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    auto start = std::chrono::steady_clock::now(); cancellable.Stop(); worker.join();
+    auto start = std::chrono::steady_clock::now(); cancellable.Stop();
     Check(std::chrono::steady_clock::now()-start < std::chrono::seconds(3),"in-flight request cancelled on exit");
+}
+
+void IndependentRefresh(const std::string& base) {
+    auto slow = Item(base+"/slow","Slow $.value");
+    slow["id"] = "slow";
+    slow["intervalSeconds"] = 60;
+    auto fast = Item(base+"/independent","Fast $.value");
+    fast["id"] = "fast";
+    fast["intervalSeconds"] = 2;
+    Json config{{"language","en-US"},{"items",Json::array({slow,fast})},
+        {"hardware",Json{{"cpuUsage",true},{"refreshSeconds",1}}}};
+    MonitorService service;
+    auto waitFor = [&](auto predicate, std::chrono::milliseconds timeout) {
+        auto deadline = std::chrono::steady_clock::now() + timeout;
+        do {
+            auto content = service.Update(config);
+            if (predicate(content.previewValues)) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    service.Update(config);
+    Check(waitFor([](auto& fields) {
+        return fields["item:slow"] == "Test: --" && fields["item:fast"] == "Fast 1";
+    },std::chrono::milliseconds(1500)),"fast item publishes while slow request is in flight");
+    service.Update(config,true);
+    Check(waitFor([](auto& fields) {
+        return fields["item:slow"] == "Test: --" && fields["item:fast"] == "Fast 2";
+    },std::chrono::milliseconds(1500)),"manual refresh does not wait on a busy item");
+    Check(waitFor([](auto& fields) {
+        return fields["item:slow"] == "Test: --" && fields["item:fast"] == "Fast 3" &&
+            fields["hardware:cpuUsage"].find('%') != std::string::npos;
+    },std::chrono::milliseconds(2700)),"hardware and fast item keep their own refresh intervals");
+    config["items"][0]["url"] = base+"/independent-reload";
+    Check(waitFor([](auto& fields) {
+        return fields["item:slow"] == "Slow 99";
+    },std::chrono::milliseconds(1500)),"replacing a busy source publishes the new configuration");
 }
 }
 int main(int argc,char** argv) {
@@ -195,13 +243,13 @@ int main(int argc,char** argv) {
         Check(FormatNetworkRate(-1) == "--" && FormatNetworkRate(std::numeric_limits<double>::quiet_NaN()) == "--","invalid network values unavailable");
         config.erase("items"); config["apiItems"] = Json::array({Json{{"jsonPath","$.value"},{"url","http://localhost"}}});
         SaveConfig(path,config); Check(LoadConfig(path)["items"][0]["template"] == "$.value","legacy config migration");
-        Check(PollSeconds(Json{{"refreshSeconds",300},{"items",Json::array({Json{{"intervalSeconds",10}}})}}) == 10,"minimum poll interval");
         Json coin{{"type","coin"},{"symbol","ETH"}}; ApplyItemDefaults(coin);
         Check(String(coin,"template").find("1027") != std::string::npos,"coin defaults");
         Json rate{{"type","exchangeRate"}}; ApplyItemDefaults(rate);
         Check(String(rate,"url") == "https://open.er-api.com/v6/latest/USD","exchange rate defaults");
         RenderParityCases(argv[2]);
         NetworkTests(argv[3]);
+        IndependentRefresh(argv[3]);
         std::cout << "Passed " << checks << " native checks (" << sizeof(void*)*8 << " bit).\n";
     } catch (const std::exception& ex) { std::cerr << ex.what() << '\n'; result = 1; }
     Gdiplus::GdiplusShutdown(gdiplus); return result;

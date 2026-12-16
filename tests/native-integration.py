@@ -28,6 +28,8 @@ def png():
 
 class Fixtures(http.server.BaseHTTPRequestHandler):
     flaky_count = 0
+    refresh_count = 0
+    independent_count = 0
     image_header = ""
     reload_count = 0
 
@@ -69,6 +71,11 @@ class Fixtures(http.server.BaseHTTPRequestHandler):
         elif self.path == "/reloaded":
             Fixtures.reload_count += 1
             self.send(content={"value": 99})
+        elif self.path == "/independent":
+            Fixtures.independent_count += 1
+            self.send(content={"value": Fixtures.independent_count})
+        elif self.path == "/independent-reload":
+            self.send(content={"value": 99})
         elif self.path == "/echo":
             self.send(content={"body": self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode(),
                                "header": self.headers.get("X-Test", ""), "contentType": self.headers.get("Content-Type", "")})
@@ -92,6 +99,9 @@ class Fixtures(http.server.BaseHTTPRequestHandler):
         elif self.path == "/flaky":
             Fixtures.flaky_count += 1
             self.send(200 if Fixtures.flaky_count == 1 else 503, {"value": 42})
+        elif self.path == "/refresh":
+            Fixtures.refresh_count += 1
+            self.send(503 if Fixtures.refresh_count == 3 else 200, {"value": Fixtures.refresh_count})
         elif self.path == "/image":
             Fixtures.image_header = self.headers.get("X-Test", "")
             self.send(content=png(), kind="image/png")
@@ -435,6 +445,50 @@ def smoke(executable, base):
     print("Passed settings helper launch and exit check.", flush=True)
 
 
+def check_independent_refresh(executable, base):
+    before = Fixtures.independent_count
+    config = {"refreshSeconds": 300, "items": [
+        {"id": "slow", "url": base + "/slow", "intervalSeconds": 60},
+        {"id": "fast", "url": base + "/independent", "intervalSeconds": 1, "template": "$.value"},
+    ]}
+    (RUNTIME / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    process = subprocess.Popen([str(executable), "--config-dir", str(RUNTIME), "--smoke-test"])
+    try:
+        deadline = time.monotonic() + 3.5
+        while process.poll() is None and time.monotonic() < deadline and Fixtures.independent_count < before + 2:
+            time.sleep(0.05)
+        if Fixtures.independent_count < before + 2:
+            raise RuntimeError("Fast item did not refresh twice before the slow request completed")
+        window = find_window(process.pid, "PinPulseNativeWindow")
+        if not window:
+            raise RuntimeError("Independent refresh smoke window missing")
+        post(window, 0x10)  # WM_CLOSE while the slow request is still in progress.
+        if process.wait(timeout=3) != 0:
+            raise RuntimeError("Monitor failed to exit with a request in flight")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+    print("Passed independent refresh and cancellation in the native process.", flush=True)
+
+
+def check_temperature_worker(executable):
+    helper = executable.with_name("PinPulse.Settings.exe")
+    process = subprocess.run([str(helper), "--temperature-sensors", "7"], input=b"SS",
+                             capture_output=True, check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+    samples = [json.loads(line) for line in process.stdout.splitlines()]
+    if len(samples) != 2:
+        raise RuntimeError(f"Expected two local temperature samples, got {process.stdout!r} {process.stderr!r}")
+    for sample in samples:
+        if not isinstance(sample, dict) or any(
+            key not in ("cpuTemperature", "memoryTemperature", "gpuTemperature") or
+            type(value) not in (int, float) or not -20 <= value <= 150
+            for key, value in sample.items()
+        ):
+            raise RuntimeError(f"Invalid local temperature sample: {sample!r}")
+    print(f"Passed built-in temperature worker sampling and exit: {samples[-1]}", flush=True)
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixtures)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -443,6 +497,8 @@ def main():
     try:
         subprocess.run([sys.argv[1], str(ROOT / "tests" / "template-cases.json"), str(RUNTIME), base], check=True, timeout=60)
         subprocess.run([sys.argv[3], str(RUNTIME / "render-layouts.json")], check=True, timeout=10)
+        check_temperature_worker(Path(sys.argv[2]))
+        check_independent_refresh(Path(sys.argv[2]), base)
         smoke(Path(sys.argv[2]), base)
         # Keep failed runs for diagnosis; successful runs should leave no runtime files.
         if RUNTIME.resolve().parent != (ROOT / "bin" / "tests").resolve():

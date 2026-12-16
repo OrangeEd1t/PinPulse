@@ -9,16 +9,18 @@ using System.Threading.Tasks;
 
 namespace PinPulse
 {
-    internal sealed class MonitorService
+    internal sealed class MonitorService : IDisposable
     {
         private readonly Dictionary<string, CachedApiItem> cachedItems = new Dictionary<string, CachedApiItem>(StringComparer.OrdinalIgnoreCase);
         private readonly HardwareMonitor hardwareMonitor = new HardwareMonitor();
 
-        public Task<MonitorContent> FetchAsync(AppConfig config)
+        public void Dispose() { hardwareMonitor.Dispose(); }
+
+        public Task<MonitorContent> FetchAsync(AppConfig config, bool forceApiRefresh = false)
         {
             return Task.Factory.StartNew(delegate
             {
-                return FetchConfiguredItems(config);
+                return FetchConfiguredItems(config, forceApiRefresh);
             });
         }
 
@@ -84,7 +86,7 @@ namespace PinPulse
             }
         }
 
-        private MonitorContent FetchConfiguredItems(AppConfig config)
+        private MonitorContent FetchConfiguredItems(AppConfig config, bool forceApiRefresh)
         {
             List<string> parts = new List<string>();
             MonitorContent result = new MonitorContent();
@@ -105,7 +107,7 @@ namespace PinPulse
                 CachedApiItem cached;
                 bool hasCache = cachedItems.TryGetValue(id, out cached);
                 int intervalSeconds = item.IntervalSeconds > 0 ? item.IntervalSeconds : config.RefreshSeconds;
-                bool shouldFetch = !hasCache || cached.LastFetched.AddSeconds(intervalSeconds) <= now;
+                bool shouldFetch = forceApiRefresh || !hasCache || cached.LastFetched.AddSeconds(intervalSeconds) <= now;
                 if (shouldFetch)
                 {
                     try

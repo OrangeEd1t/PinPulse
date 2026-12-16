@@ -36,6 +36,6 @@ try {
     Pop-Location
     if (Test-Path -LiteralPath $resource) { Remove-Item -LiteralPath $resource }
 }
-& (Join-Path $root 'build-managed.ps1') -Platform x86 -OutputPath (Join-Path $outDir 'PinPulse.Settings.exe')
+& (Join-Path $root 'build-managed.ps1') -Platform x64 -OutputPath (Join-Path $outDir 'PinPulse.Settings.exe')
 Write-Host "Built native monitor: $out"
 Write-Host "Settings helper: $(Join-Path $outDir 'PinPulse.Settings.exe')"
