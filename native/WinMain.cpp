@@ -1,4 +1,5 @@
 #include "Core.h"
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -10,8 +11,8 @@
 
 using namespace pinpulse;
 namespace {
-constexpr UINT DataReady = WM_APP + 1, TrayEvent = WM_APP + 2;
-constexpr UINT RefreshTimer = 1, PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4, VisibilityTimer = 5;
+constexpr UINT DataReady = WM_APP + 1, TrayEvent = WM_APP + 2, CheckTaskbar = WM_APP + 3;
+constexpr UINT RefreshTimer = 1, PositionTimer = 2, SettingsTimer = 3, SmokeTimer = 4, VisibilityTimer = 5, TrayTimer = 6;
 constexpr UINT Toggle = 101, Refresh = 102, Settings = 103, Folder = 104, Exit = 105, Reload = 106;
 std::wstring ExePath() {
     std::wstring path(32768, L'\0'); DWORD count = GetModuleFileNameW(nullptr, &path[0], static_cast<DWORD>(path.size()));
@@ -61,13 +62,26 @@ void SyncStartup(bool enabled, const std::wstring& executable) {
     if (!enabled) { if (!DeleteFileW(link.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) throw std::runtime_error("Cannot remove startup shortcut"); return; }
     IShellLinkW* shortcut = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_IShellLinkW,reinterpret_cast<void**>(&shortcut)))) throw std::runtime_error("Cannot create startup shortcut");
-    auto result = shortcut->SetPath(executable.c_str());
     std::wstring directory = executable.substr(0,executable.find_last_of(L"\\/"));
-    if (SUCCEEDED(result)) result = shortcut->SetWorkingDirectory(directory.c_str());
     IPersistFile* file = nullptr;
-    if (SUCCEEDED(result)) result = shortcut->QueryInterface(IID_IPersistFile,reinterpret_cast<void**>(&file));
-    if (SUCCEEDED(result)) { result = file->Save(link.c_str(),TRUE); file->Release(); }
-    shortcut->Release(); if (FAILED(result)) throw std::runtime_error("Cannot save startup shortcut");
+    auto result = shortcut->QueryInterface(IID_IPersistFile,reinterpret_cast<void**>(&file));
+    if (SUCCEEDED(result)) {
+        wchar_t target[MAX_PATH]{}, working[MAX_PATH]{}, args[MAX_PATH]{};
+        bool current = SUCCEEDED(file->Load(link.c_str(),STGM_READ)) &&
+            shortcut->GetPath(target,MAX_PATH,nullptr,SLGP_RAWPATH) == S_OK &&
+            !_wcsicmp(target,executable.c_str()) &&
+            SUCCEEDED(shortcut->GetWorkingDirectory(working,MAX_PATH)) && !_wcsicmp(working,directory.c_str()) &&
+            SUCCEEDED(shortcut->GetArguments(args,MAX_PATH)) && !args[0];
+        if (!current) {
+            result = shortcut->SetPath(executable.c_str());
+            if (SUCCEEDED(result)) result = shortcut->SetWorkingDirectory(directory.c_str());
+            if (SUCCEEDED(result)) result = shortcut->SetArguments(L"");
+            if (SUCCEEDED(result)) result = file->Save(link.c_str(),TRUE);
+        }
+        file->Release();
+    }
+    shortcut->Release();
+    if (FAILED(result)) throw std::runtime_error("Cannot save startup shortcut, HRESULT " + std::to_string(result));
 }
 struct Update {
     unsigned generation;
@@ -81,9 +95,13 @@ class App {
     Json config_;
     RECT taskbarArea_{};
     bool taskbarAvailable_ = false;
+    HWINEVENTHOOK foregroundHook_ = nullptr, reorderHook_ = nullptr;
+    inline static App* taskbarObserver_ = nullptr;
+    bool checkPosted_ = false;
     HWND window_ = nullptr;
     HICON icon_ = nullptr;
     NOTIFYICONDATAW tray_{};
+    UINT trayRetryMs_ = 0;
     bool trayVisible_ = false, hidden_ = false, smoke_ = false, stopping_ = false, menuOpen_ = false;
     unsigned generation_ = 1;
     Content content_;
@@ -149,17 +167,34 @@ class App {
         { std::lock_guard<std::mutex> lock(mutex_); requestedConfig_ = config_; requestedGeneration_ = generation_; pending_ = true; }
         wake_.notify_one();
     }
-    void AddTrayIcon() {
-        tray_.cbSize = sizeof(tray_); tray_.hWnd = window_; tray_.uID = 1;
-        tray_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; tray_.uCallbackMessage = TrayEvent; tray_.hIcon = icon_;
-        wcscpy_s(tray_.szTip,L"PinPulse");
+    void EnsureTrayIcon(bool shellRestarted = false) {
+        if (stopping_) return;
+        constexpr UINT allFields = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        // Reapply the callback and icon too if Explorer rebuilt the notification area.
+        tray_.uFlags = shellRestarted ? allFields : NIF_TIP;
+        if (trayVisible_ && Shell_NotifyIconW(NIM_MODIFY,&tray_)) return;
+        tray_.uFlags = allFields;
+        SetLastError(ERROR_SUCCESS);
         trayVisible_ = Shell_NotifyIconW(NIM_ADD,&tray_) != FALSE;
+        DWORD error = GetLastError();
+        // Explorer may have accepted a previous add even if its reply timed out.
+        if (!trayVisible_) trayVisible_ = Shell_NotifyIconW(NIM_MODIFY,&tray_) != FALSE;
+        if (trayVisible_) {
+            trayRetryMs_ = 0;
+            SetTimer(window_,TrayTimer,15000,nullptr);
+        } else {
+            if (!trayRetryMs_) Log(directory_,error == ERROR_ACCESS_DENIED
+                ? "Tray icon access denied (5). Check the integrity level of PinPulse and Explorer."
+                : "Tray icon registration failed, error " + std::to_string(error) + ". Retrying.");
+            trayRetryMs_ = trayRetryMs_ ? std::min(15000u,trayRetryMs_*2) : 1000;
+            SetTimer(window_,TrayTimer,trayRetryMs_,nullptr);
+        }
     }
     void SetTooltip(const std::string& text) {
         std::wstring tip = L"PinPulse - " + Wide(text); if (tip.size() >= 127) tip.resize(126);
         if (!tip.empty() && tip.back() >= 0xd800 && tip.back() <= 0xdbff) tip.pop_back();
-        wcsncpy_s(tray_.szTip,tip.c_str(),_TRUNCATE); tray_.uFlags = NIF_TIP;
-        if (trayVisible_) Shell_NotifyIconW(NIM_MODIFY,&tray_);
+        wcsncpy_s(tray_.szTip,tip.c_str(),_TRUNCATE);
+        if (trayVisible_) EnsureTrayIcon();
     }
     void Accept(Update& update) {
         if (update.generation != generation_) return;
@@ -173,15 +208,61 @@ class App {
             content.gridRows == content_.gridRows && content.previewValues == content_.previewValues && content.previewTemplates == content_.previewTemplates && error == error_) return;
         content_ = std::move(content); error_ = error; Render();
     }
+    static void CALLBACK OnWindowEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD) {
+        // Out-of-context hooks run on our UI thread. Coalesce shell event bursts.
+        App* app = taskbarObserver_;
+        if (!app || app->checkPosted_ || app->hidden_) return;
+        if (event == EVENT_OBJECT_REORDER && hwnd != GetDesktopWindow()) return;
+        app->checkPosted_ = PostMessageW(app->window_,CheckTaskbar,0,0) != FALSE;
+    }
+    void TrackTaskbar(bool enabled) {
+        BOOL excludeFromPeek = enabled;
+        DwmSetWindowAttribute(window_,DWMWA_EXCLUDED_FROM_PEEK,&excludeFromPeek,sizeof(excludeFromPeek));
+        if (enabled) {
+            taskbarObserver_ = this;
+            constexpr DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            foregroundHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,nullptr,OnWindowEvent,0,0,flags);
+            reorderHook_ = SetWinEventHook(EVENT_OBJECT_REORDER,EVENT_OBJECT_REORDER,nullptr,OnWindowEvent,0,0,flags);
+        } else {
+            taskbarObserver_ = nullptr;
+            if (foregroundHook_) UnhookWinEvent(foregroundHook_);
+            if (reorderHook_) UnhookWinEvent(reorderHook_);
+            foregroundHook_ = reorderHook_ = nullptr;
+        }
+    }
     void EnsureTopmost() {
-        if (!hidden_ && !settingsProcess_ && !menuOpen_ && IsWindowVisible(window_))
-            SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (hidden_ || menuOpen_) return;
+        if (TaskbarMode()) {
+            if (!taskbarAvailable_) return;
+            if (!IsWindowVisible(window_) || IsIconic(window_)) ShowWindow(window_,SW_SHOWNOACTIVATE);
+            // Both windows can be topmost. Only raise ours if the shell is above it.
+            if (GetWindowLongPtrW(window_,GWL_EXSTYLE) & WS_EX_TOPMOST) {
+                HWND bar = FindWindowW(L"Shell_TrayWnd",nullptr);
+                HWND above = GetWindow(window_,GW_HWNDPREV);
+                for (int i = 0; above && above != bar && i < 128; ++i) above = GetWindow(above,GW_HWNDPREV);
+                if (!bar || above != bar) return;
+            }
+        } else if (settingsProcess_ || !IsWindowVisible(window_)) return;
+        SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    void CheckVisibility() {
+        if (TaskbarMode()) {
+            if (hidden_) return;
+            RECT area{};
+            bool available = TaskbarArea(area);
+            if (available != taskbarAvailable_ || (available && !EqualRect(&area,&taskbarArea_))) {
+                Render();
+                return;
+            }
+        }
+        EnsureTopmost();
     }
     void ReloadConfig() {
         try {
             Json next = LoadConfig(configPath_);
             bool wasTaskbar = TaskbarMode();
             config_ = std::move(next); ++generation_;
+            if (wasTaskbar != TaskbarMode()) TrackTaskbar(TaskbarMode());
             if (wasTaskbar && !TaskbarMode()) {
                 SetWindowPos(window_,nullptr,Int(config_,"windowLeft",GetSystemMetrics(SM_CXSCREEN)/2,-32000,32000),
                     Int(config_,"windowTop",GetSystemMetrics(SM_CYSCREEN)/2,-32000,32000),0,0,SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -217,14 +298,13 @@ class App {
             MessageBoxW(window_,Text(L"找不到设置程序，请将 PinPulse.Settings.exe 放在主程序旁。",L"Place PinPulse.Settings.exe beside PinPulse.exe."),L"PinPulse",MB_OK | MB_ICONWARNING); return;
         }
         CloseHandle(process.hThread); settingsProcess_ = process.hProcess;
-        SetWindowPos(window_,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (!TaskbarMode()) SetWindowPos(window_,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetTimer(window_,SettingsTimer,500,nullptr);
     }
     void CheckSettings() {
         if (!settingsProcess_ || WaitForSingleObject(settingsProcess_,0) != WAIT_OBJECT_0) return;
         CloseHandle(settingsProcess_); settingsProcess_ = nullptr; KillTimer(window_,SettingsTimer);
         ReloadConfig();
-        if (!hidden_) SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     void Menu() {
         HMENU menu = CreatePopupMenu();
@@ -243,9 +323,11 @@ class App {
         switch (action) {
         case Toggle:
             hidden_ = !hidden_;
-            if (!hidden_) Render();
-            ShowWindow(window_,hidden_ || (TaskbarMode() && !taskbarAvailable_) ? SW_HIDE : SW_SHOWNOACTIVATE);
-            if (!hidden_) SetWindowPos(window_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (hidden_) ShowWindow(window_,SW_HIDE);
+            else {
+                Render();
+                if (!TaskbarMode()) { ShowWindow(window_,SW_SHOWNOACTIVATE); EnsureTopmost(); }
+            }
             break;
         case Refresh: RequestRefresh(); break;
         case Settings: OpenSettings(); break;
@@ -273,7 +355,10 @@ class App {
         if (!window_) return;
         if (TaskbarMode()) {
             taskbarAvailable_ = TaskbarArea(taskbarArea_);
-            if (!taskbarAvailable_) { ShowWindow(window_,SW_HIDE); return; }
+            if (!taskbarAvailable_) {
+                if (IsWindowVisible(window_)) ShowWindow(window_,SW_HIDE);
+                return;
+            }
         }
         PublishPreview();
         using namespace Gdiplus;
@@ -371,13 +456,16 @@ class App {
         }
         if (previous) SelectObject(memory,previous);
         if (dib) DeleteObject(dib); if (memory) DeleteDC(memory); ReleaseDC(nullptr,screen);
-        if (TaskbarMode() && !hidden_) ShowWindow(window_,SW_SHOWNOACTIVATE);
         EnsureTopmost();
     }
     LRESULT Message(UINT message, WPARAM wparam, LPARAM lparam) {
-        if (message == taskbarCreated_) { AddTrayIcon(); Render(); return 0; }
+        if (message == taskbarCreated_ && tray_.hWnd) { EnsureTrayIcon(true); Render(); return 0; }
         if (message == configChanged_) { ReloadConfig(); return 0; }
         switch (message) {
+        case CheckTaskbar:
+            checkPosted_ = false;
+            if (TaskbarMode()) CheckVisibility();
+            return 0;
         case DataReady: { std::unique_ptr<Update> update(reinterpret_cast<Update*>(lparam)); Accept(*update); return 0; }
         case TrayEvent:
             if (lparam == WM_RBUTTONUP) Menu();
@@ -414,18 +502,14 @@ class App {
             else if (wparam == PositionTimer) { KillTimer(window_,PositionTimer); SavePosition(); }
             else if (wparam == SettingsTimer) CheckSettings();
             else if (wparam == SmokeTimer) PostMessageW(window_,WM_CLOSE,0,0);
-            else if (wparam == VisibilityTimer) {
-                if (TaskbarMode()) {
-                    RECT area{}; bool available = TaskbarArea(area);
-                    if (available != taskbarAvailable_ || (available && !EqualRect(&area,&taskbarArea_))) Render();
-                }
-                EnsureTopmost();
-            }
+            else if (wparam == VisibilityTimer) CheckVisibility();
+            else if (wparam == TrayTimer) EnsureTrayIcon();
             return 0;
         case WM_CLOSE:
             if (!stopping_) { stopping_ = true; StopWorker(); DestroyWindow(window_); }
             return 0;
         case WM_DESTROY:
+            if (taskbarObserver_ == this) TrackTaskbar(false);
             if (trayVisible_) { Shell_NotifyIconW(NIM_DELETE,&tray_); trayVisible_ = false; }
             PostQuitMessage(0); return 0;
         }
@@ -464,8 +548,13 @@ public:
         if (!MonitorFromRect(&position,MONITOR_DEFAULTTONULL)) { x = GetSystemMetrics(SM_CXSCREEN)/2; y = GetSystemMetrics(SM_CYSCREEN)/2; }
         window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,type.lpszClassName,L"PinPulse",WS_POPUP,x,y,320,34,nullptr,nullptr,instance,this);
         if (!window_) throw std::runtime_error("Cannot create window");
-        content_.text = "BTC --   ETH --"; Render(); AddTrayIcon();
-        if (!TaskbarMode() || taskbarAvailable_) ShowWindow(window_,SW_SHOWNOACTIVATE);
+        if (TaskbarMode()) TrackTaskbar(true);
+        content_.text = "BTC --   ETH --"; Render();
+        tray_.cbSize = sizeof(tray_); tray_.hWnd = window_; tray_.uID = 1;
+        tray_.uCallbackMessage = TrayEvent; tray_.hIcon = icon_;
+        wcscpy_s(tray_.szTip,L"PinPulse");
+        EnsureTrayIcon();
+        if (!TaskbarMode()) ShowWindow(window_,SW_SHOWNOACTIVATE);
         // The first ShowWindow can be overridden by a launcher's SW_HIDE startup flag.
         if (!smoke_ && !IsWindowVisible(window_) && (!TaskbarMode() || taskbarAvailable_)) ShowWindow(window_,SW_SHOWNOACTIVATE);
         EnsureTopmost(); SetTimer(window_,VisibilityTimer,TaskbarMode() ? 250 : 2000,nullptr);

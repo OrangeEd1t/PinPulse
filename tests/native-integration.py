@@ -174,6 +174,40 @@ def post(window, message):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def check_tray_recovery(user, window):
+    # Only manipulate the smoke process's own (HWND, uID) pair.
+    class IconId(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("window", wintypes.HWND),
+                    ("uid", wintypes.UINT), ("guid", ctypes.c_byte * 16)]
+
+    class NotifyIconV1(ctypes.Structure):
+        _fields_ = IconId._fields_[:3] + [
+            ("flags", wintypes.UINT), ("message", wintypes.UINT),
+            ("icon", wintypes.HICON), ("tip", wintypes.WCHAR * 64)]
+
+    shell = ctypes.WinDLL("shell32")
+    identifier = IconId(ctypes.sizeof(IconId), window, 1)
+    icon = NotifyIconV1(ctypes.sizeof(NotifyIconV1), window, 1)
+
+    def registered():
+        rect = wintypes.RECT()
+        return shell.Shell_NotifyIconGetRect(ctypes.byref(identifier), ctypes.byref(rect)) >= 0
+
+    if not registered():
+        raise RuntimeError("Missing startup tray icon. Check the monitor's integrity level and crash.log")
+    created = user.RegisterWindowMessageW("TaskbarCreated")
+    for message, timer in ((0x113, 6), (created, 0)):  # WM_TIMER / TrayTimer, Explorer restart
+        if not shell.Shell_NotifyIconW(2, ctypes.byref(icon)):  # NIM_DELETE
+            raise RuntimeError("Unable to simulate notification area icon loss")
+        user.SendMessageW(window, message, timer, 0)
+        if not registered():
+            raise RuntimeError("Monitor failed to restore its tray icon")
+    user.SendMessageW(window, created, 0, 0)
+    if not registered():
+        raise RuntimeError("Duplicate TaskbarCreated lost the tray icon")
+    print("Passed tray registration, timer recovery and Explorer restart notifications.", flush=True)
+
+
 def smoke(executable, base):
     user = ctypes.WinDLL("user32", use_last_error=True)
     user.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -255,7 +289,6 @@ def smoke(executable, base):
                     raise RuntimeError("Floating window did not restore its topmost state")
                 config["items"][0]["url"] = base + "/reloaded"
                 (RUNTIME / "config.json").write_text(json.dumps(config), encoding="utf-8")
-                user = ctypes.WinDLL("user32", use_last_error=True)
                 user.RegisterWindowMessageW.argtypes = [ctypes.c_wchar_p]
                 post(window, user.RegisterWindowMessageW("PinPulse.ConfigChanged"))
                 deadline = time.monotonic() + 2
@@ -285,9 +318,15 @@ def smoke(executable, base):
             raise RuntimeError("Native mode-switch window missing")
         user.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
         user.FindWindowW.restype = ctypes.c_void_p
+        user.IsWindowVisible.argtypes = [wintypes.HWND]
+        user.IsIconic.argtypes = [wintypes.HWND]
+        user.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        user.GetWindow.restype = wintypes.HWND
         user.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
         user.SendMessageW.restype = ctypes.c_ssize_t
         taskbar = user.FindWindowW("Shell_TrayWnd", None)
+        if taskbar:
+            check_tray_recovery(user, window)
         config["windowDisplayMode"] = "taskbar"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         post(window, user.RegisterWindowMessageW("PinPulse.ConfigChanged"))
@@ -300,6 +339,30 @@ def smoke(executable, base):
             if not (bar.left <= bounds.left < bounds.right <= bar.right and
                     bar.top <= bounds.top < bounds.bottom <= bar.bottom):
                 raise RuntimeError("Fixed window extends outside taskbar")
+            # Both windows may still have WS_EX_TOPMOST when Explorer covers the overlay.
+            def above_taskbar():
+                current = user.GetWindow(taskbar, 3)  # GW_HWNDPREV
+                for _ in range(256):
+                    if not current or current == window:
+                        return current == window
+                    current = user.GetWindow(current, 3)
+                return False
+
+            # Two recoveries must fit within a single 250 ms fallback interval.
+            deadline = time.perf_counter() + 0.20
+            for behind in (taskbar, -2):  # behind Explorer, then HWND_NOTOPMOST
+                if not user.SetWindowPos(window, behind, 0, 0, 0, 0, 0x13):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                while not (user.GetWindowLongW(window, -20) & 8 and above_taskbar()):
+                    if time.perf_counter() >= deadline:
+                        raise RuntimeError("Taskbar overlay did not recover z-order on shell events")
+                    time.sleep(0.005)
+            for command in (0, 7):  # SW_HIDE, SW_SHOWMINNOACTIVE
+                user.ShowWindow(window, command)
+                user.SendMessageW(window, 0x113, 5, 0)  # WM_TIMER / VisibilityTimer
+                if not user.IsWindowVisible(window) or user.IsIconic(window):
+                    raise RuntimeError("Taskbar overlay stayed hidden or minimized")
+            print("Passed taskbar z-order, visibility and minimize recovery.", flush=True)
             point = ((bounds.top + 5) & 0xFFFF) << 16 | ((bounds.left + 5) & 0xFFFF)
             if user.SendMessageW(window, 0x84, 0, point) != 2:  # HTCAPTION
                 raise RuntimeError("Taskbar window does not permit dragging")
