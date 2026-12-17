@@ -57,7 +57,8 @@ namespace PinPulse
                 if (!TransparentBackground) using (Brush background = new SolidBrush(BackgroundColor))
                     g.FillRectangle(background, 0, 0, width, height);
                 using (Brush textBrush = new SolidBrush(TextColor))
-                    layout.Draw(g, font, textBrush, new RectangleF(10 * textDpi, 4 * textDpi, Math.Max(1, width - 20 * textDpi), Math.Max(1, height - 8 * textDpi)), Alignment, Wrap, Wrap && MaxHeight > 0);
+                    layout.Draw(g, font, textBrush, new RectangleF(10 * textDpi, 4 * textDpi, Math.Max(1, width - 20 * textDpi), Math.Max(1, height - 8 * textDpi)),
+                        Alignment, Wrap, clipped || (Wrap && MaxHeight > 0));
                 g.Restore(state);
                 using (Pen border = new Pen(SettingsTheme.OutlineHover)) g.DrawRectangle(border, left, top, width * zoom, height * zoom);
                 string size = Math.Ceiling(width) + " × " + Math.Ceiling(height) + " px · " + Math.Round(zoom * 100) + "%";

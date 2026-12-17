@@ -24,7 +24,7 @@ namespace PinPulse
             {
                 SizeF natural = graphics.MeasureString(content, font, PointF.Empty, single);
                 result.Width = Math.Max((int)(80 * dpi), (int)Math.Ceiling(natural.Width + 28 * dpi));
-                if (maxWidth > 0) result.Width = Math.Min(result.Width, Math.Max(80, maxWidth));
+                if (maxWidth > 0) result.Width = Math.Min(result.Width, maxWidth);
                 float available = Math.Max(1, result.Width - 20 * dpi);
                 result.AreaWidth = available;
                 result.Text = wrap ? DisplayLayout.WrapItems(content, items, separator, available,
@@ -53,7 +53,7 @@ namespace PinPulse
                 float naturalWidth = Math.Max(0, columns - 1) * gap;
                 foreach (float width in widths) naturalWidth += width;
                 result.Width = Math.Max((int)(80 * dpi), (int)Math.Ceiling(naturalWidth + 28 * dpi));
-                if (maxWidth > 0) result.Width = Math.Min(result.Width, Math.Max(80, maxWidth));
+                if (maxWidth > 0) result.Width = Math.Min(result.Width, maxWidth);
                 result.AreaWidth = Math.Max(1, result.Width - 20 * dpi);
                 if (wrap) for (int c = 0; c < columns; c++) widths[c] = Math.Min(widths[c], result.AreaWidth);
                 List<int> starts = new List<int>(); starts.Add(0);

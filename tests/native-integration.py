@@ -15,7 +15,8 @@ import uuid
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME = ROOT / "bin" / "tests" / ("runtime-" + uuid.uuid4().hex)
+RUNTIME_ROOT = Path(sys.argv[1]).resolve().parent
+RUNTIME = RUNTIME_ROOT / ("runtime-" + uuid.uuid4().hex)
 RUNTIME.mkdir(parents=True)
 
 
@@ -501,7 +502,7 @@ def main():
         check_independent_refresh(Path(sys.argv[2]), base)
         smoke(Path(sys.argv[2]), base)
         # Keep failed runs for diagnosis; successful runs should leave no runtime files.
-        if RUNTIME.resolve().parent != (ROOT / "bin" / "tests").resolve():
+        if RUNTIME.resolve().parent != RUNTIME_ROOT:
             raise RuntimeError("Unexpected runtime directory")
         shutil.rmtree(RUNTIME)
     finally:

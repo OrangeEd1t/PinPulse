@@ -302,14 +302,8 @@ namespace PinPulse
             ChineseText["HardwareMetrics"] = "选择展示指标";
             EnglishText["HardwareRefresh"] = "Hardware refresh (1–60 seconds)";
             ChineseText["HardwareRefresh"] = "硬件刷新（1–60 秒）";
-            EnglishText["HardwareSensors"] = "Temperature source";
-            ChineseText["HardwareSensors"] = "温度数据源";
-            EnglishText["HardwareSensorUrl"] = "Optional JSON URL";
-            ChineseText["HardwareSensorUrl"] = "可选的 JSON 地址";
-            EnglishText["HardwareSensorHint"] = "Leave the URL blank to use built-in temperature monitoring. For CPU and RAM temperatures, run 64-bit PinPulse as administrator. Each metric uses its highest sensor reading or shows -- when unavailable.";
-            ChineseText["HardwareSensorHint"] = "地址留空即使用内置温度采集。读取 CPU 和内存温度时，请以管理员身份运行 64 位 PinPulse。每类硬件取最高温度，读不到时显示 --。";
-            EnglishText["HardwareSensorUrlInvalid"] = "Enter a valid HTTP or HTTPS sensor JSON URL.";
-            ChineseText["HardwareSensorUrlInvalid"] = "请输入有效的 HTTP 或 HTTPS 传感器 JSON 地址。";
+            EnglishText["HardwareTemperatureHint"] = "For built-in CPU and RAM temperature readings, run 64-bit PinPulse as administrator.\r\nGPU temperature can be read with standard user permissions.";
+            ChineseText["HardwareTemperatureHint"] = "使用内置采集读取 CPU 和内存温度时，请以管理员身份运行 64 位 PinPulse。\r\nGPU 温度可在普通权限下读取。";
             ChineseText["ValidationApiItemsRequired"] = "请至少启用一个 API 监控项或硬件指标。";
             string[] english = { "CPU", "CPU temp", "RAM", "RAM used", "RAM temp", "GPU", "VRAM used", "GPU temp", "Upload", "Download" };
             string[] chinese = { "CPU", "CPU 温度", "内存", "已用内存", "内存温度", "GPU", "已用显存", "GPU 温度", "上行", "下行" };

@@ -33,6 +33,28 @@ void RenderParityCases(const std::string& directory) {
     Check(RenderDisplay(config,keys,values).find("BTC") == std::string::npos,"preset layouts also preserve removals");
     Gdiplus::Bitmap bitmap(1,1,PixelFormat32bppPARGB); Gdiplus::Graphics graphics(&bitmap);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    {
+        Gdiplus::Font font(L"Microsoft YaHei UI",10*96/72.0f,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+        const std::vector<std::string> readings{"BTC 45239.00 (4.06%)","CPU 8.6%",u8"内存 52.5%","GPU 0.1%",u8"↑ 15.1 K/s",u8"↓ 149.2 K/s"};
+        std::wstring horizontal = L"BTC 45239.00 (4.06%)   CPU 8.6%   内存 52.5%   GPU 0.1%   ↑ 15.1 K/s   ↓ 149.2 K/s";
+        Json legacy{{"windowTextWrap",true}};
+        bool wrap = ShouldWrapDisplay(legacy,"   ");
+        auto automatic = MeasureDisplayText(graphics,font,horizontal,readings,L"   ",1,1000,0,wrap);
+        auto limited = MeasureDisplayText(graphics,font,horizontal,readings,L"   ",1,520,0,wrap);
+        auto oldLayout = MeasureDisplayText(graphics,font,horizontal,readings,L"   ",1,520,0,true);
+        Check(!wrap && limited.width == 520 && limited.text == horizontal && limited.height == automatic.height,
+            "legacy horizontal config keeps screenshot readings on one line at the width limit");
+        Check(automatic.width > 520 && oldLayout.height > automatic.height,
+            "screenshot readings exceeded the old taskbar cap and wrapped");
+        auto explicitLines = MeasureDisplayText(graphics,font,horizontal+L"\r\nSecond line",readings,L"   ",1,520,0,wrap);
+        Check(explicitLines.height > automatic.height && explicitLines.text == horizontal+L"\r\nSecond line",
+            "horizontal layout preserves explicit template line breaks when the first line overflows");
+        Check(ShouldWrapDisplay(legacy,"\r\n") && ShouldWrapDisplay(Json{{"displayRows",rows}},"   ") &&
+            !ShouldWrapDisplay(Json{{"windowTextWrap",false}},"\n"),
+            "multiline layouts honor the configured automatic wrapping preference");
+        auto narrow = MeasureDisplayText(graphics,font,horizontal,readings,L"   ",1,60,0,wrap);
+        Check(narrow.width == 60,"layout measures within a taskbar narrower than the configured width minimum");
+    }
     Gdiplus::FontFamily family(L"Malgun Gothic");
     Json results = Json::array();
     for (float dpi : {1.0f,1.5f,2.0f}) for (int width : {0,320}) for (int height : {0,56}) for (bool wrap : {false,true})

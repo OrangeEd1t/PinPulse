@@ -7,18 +7,23 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$packages = (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'native\vendor\temperature-packages.psd1')).Packages
-$cache = Join-Path $PSScriptRoot 'bin\temperature-packages'
+. (Join-Path $PSScriptRoot 'build-paths.ps1')
+$packages = (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'temperature-packages.psd1')).Packages
+$cache = Join-Path $pinPulseBuildCache 'temperature-packages'
 New-Item -ItemType Directory -Path $cache -Force | Out-Null
 
-function Save-Entry($zip, [string]$entryName, [string]$destination) {
+function Save-Entry($zip, [string]$entryName, [string]$destination, [switch]$Shared) {
     $entry = $zip.GetEntry($entryName)
     if (!$entry) { throw "Missing $entryName in $($zip)" }
     New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
     $staged = "$destination.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $staged, $false)
-        Move-Item -LiteralPath $staged -Destination $destination -Force
+        if ($Shared) {
+            try { [IO.File]::Move($staged, $destination) }
+            catch [IO.IOException] { if (!(Test-Path -LiteralPath $destination -PathType Leaf)) { throw } }
+        }
+        else { Move-Item -LiteralPath $staged -Destination $destination -Force }
     }
     finally {
         if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
@@ -44,7 +49,10 @@ foreach ($package in $packages) {
                 }
                 catch { if ($url -eq $urls[-1]) { throw } }
             }
-            Move-Item -LiteralPath $download -Destination $archive -Force
+            try { Move-Item -LiteralPath $download -Destination $archive -Force }
+            catch {
+                if (!(Test-Path -LiteralPath $archive -PathType Leaf) -or (Get-FileHash -LiteralPath $archive).Hash -ne $package.Hash) { throw }
+            }
         }
         finally {
             if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download }
@@ -60,25 +68,31 @@ foreach ($package in $packages) {
 </configuration>
 '@
 $bindings = $config.SelectSingleNode("//*[local-name()='assemblyBinding']")
+$privatePath = 'sensors\common'
 if ($Platform -ne 'anycpu') {
-    $probing = $config.CreateElement('probing', $bindings.NamespaceURI)
-    $probing.SetAttribute('privatePath', "sensors\$Platform")
-    [void]$bindings.AppendChild($probing)
+    $privatePath += ";sensors\$Platform"
 }
-$reference = Join-Path $cache 'LibreHardwareMonitorLib.dll'
+$probing = $config.CreateElement('probing', $bindings.NamespaceURI)
+$probing.SetAttribute('privatePath', $privatePath)
+[void]$bindings.AppendChild($probing)
+
+$dependencies = Join-Path $OutputDirectory 'sensors\common'
 $platforms = if ($Platform -eq 'anycpu') { @('x86', 'x64') } else { @($Platform) }
 foreach ($package in $packages) {
     $zip = [IO.Compression.ZipFile]::OpenRead($archives[$package.Id])
     try {
         if ($package.Reference) {
-            Save-Entry $zip $package.Reference $reference
+            $reference = Join-Path $cache "$($package.Id).$($package.Hash).ref.dll"
+            if (!(Test-Path -LiteralPath $reference -PathType Leaf)) {
+                Save-Entry $zip $package.Reference $reference -Shared
+            }
             foreach ($architecture in $platforms) {
                 $directory = Join-Path $OutputDirectory "sensors\$architecture"
                 Save-Entry $zip ($package.Asset -replace '\{arch\}', $architecture) (Join-Path $directory 'LibreHardwareMonitorLib.dll')
             }
         }
         else {
-            $dllPath = Join-Path $OutputDirectory ([IO.Path]::GetFileName($package.Asset))
+            $dllPath = Join-Path $dependencies ([IO.Path]::GetFileName($package.Asset))
             Save-Entry $zip $package.Asset $dllPath
             $assembly = [Reflection.AssemblyName]::GetAssemblyName($dllPath)
             $token = $assembly.GetPublicKeyToken()
@@ -103,7 +117,7 @@ foreach ($package in $packages) {
     finally { $zip.Dispose() }
 }
 $config.Save("$Executable.config")
-$notices = Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.md'
+$notices = Join-Path $pinPulseRoot 'THIRD-PARTY-NOTICES.md'
 $outputNotices = Join-Path $OutputDirectory 'THIRD-PARTY-NOTICES.md'
 if ($notices -ne $outputNotices) { Copy-Item -LiteralPath $notices -Destination $outputNotices -Force }
 $reference

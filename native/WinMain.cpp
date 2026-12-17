@@ -125,7 +125,8 @@ class App {
     const wchar_t* Text(const wchar_t* chinese, const wchar_t* english) const { return Chinese() ? chinese : english; }
     int WidthLimit() const {
         int legacy = Int(config_,"windowFixedWidth",Int(config_,"taskbarFixedWidth",0,0,4000),0,4000);
-        return legacy ? std::max(80,legacy) : Int(config_,"windowMaxWidth",Int(config_,"taskbarMaxWidth",0,0,4000),0,4000);
+        int width = legacy > 0 ? legacy : Int(config_,"windowMaxWidth",Int(config_,"taskbarMaxWidth",0,0,4000),0,4000);
+        return width > 0 ? std::max(80,width) : 0;
     }
     float DpiScale() const {
         using GetDpi = UINT(WINAPI*)(HWND);
@@ -386,10 +387,11 @@ class App {
         if (TaskbarMode()) {
             int availableWidth = taskbarArea_.right-taskbarArea_.left;
             int availableHeight = taskbarArea_.bottom-taskbarArea_.top;
-            maxWidth = std::min(maxWidth > 0 ? maxWidth : static_cast<int>(520*dpi),availableWidth);
+            maxWidth = maxWidth > 0 ? std::min(maxWidth,availableWidth) : availableWidth;
             maxHeight = std::min(maxHeight > 0 ? maxHeight : availableHeight,availableHeight);
         }
-        bool wrap = Bool(config_,"windowTextWrap",Bool(config_,"taskbarTextWrap",true));
+        std::string separator = DecodeEscapes(String(config_,"itemSeparator","   "));
+        bool wrap = ShouldWrapDisplay(config_,separator);
         std::wstring familyName = Wide(String(config_,"windowFontFamily",String(config_,"taskbarFontFamily","Microsoft YaHei UI")));
         FontFamily family(familyName.c_str());
         int points = Int(config_,"windowFontSize",Int(config_,"taskbarFontSize",10,6,36),6,36);
@@ -398,7 +400,7 @@ class App {
         std::string alignment = String(config_,"windowTextAlignment","center");
         std::wstring text = Wide(content_.text);
         Bitmap measure(1,1,PixelFormat32bppPARGB); Graphics measuring(&measure); measuring.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        TextLayout textLayout = MeasureDisplayText(measuring,font,text,content_.wrapItems,Wide(DecodeEscapes(String(config_,"itemSeparator","   "))),dpi,maxWidth,maxHeight,wrap,alignment,content_.gridRows);
+        TextLayout textLayout = MeasureDisplayText(measuring,font,text,content_.wrapItems,Wide(separator),dpi,maxWidth,maxHeight,wrap,alignment,content_.gridRows);
         text = textLayout.text;
         int width = textLayout.width;
         float textHeight = textLayout.textHeight;
@@ -433,7 +435,9 @@ class App {
                 SolidBrush background(Color(ParseColor(String(config_,"windowBackgroundColor","#FFFFFF"),RGB(255,255,255)))); graphics.FillRectangle(&background,0,0,width,height);
             }
             SolidBrush brush(Color(error_ ? RGB(190,30,30) : ParseColor(String(config_,"windowFontColor","#000000"),RGB(0,0,0))));
-            if (!text.empty()) DrawDisplayText(graphics,font,brush,textLayout,RectF(padX,padY,std::max(1.0f,width-padX*2),content_.images.empty() ? height-padY*2 : textHeight),alignment,wrap,wrap && maxHeight > 0);
+            if (!text.empty()) DrawDisplayText(graphics,font,brush,textLayout,
+                RectF(padX,padY,std::max(1.0f,width-padX*2),content_.images.empty() ? height-padY*2 : textHeight),
+                alignment,wrap,textLayout.naturalHeight > height || (wrap && maxHeight > 0));
             float y = padY+textHeight;
             for (const auto& image : content_.images) {
                 float w = image->bitmap->GetWidth()*scale, h = image->bitmap->GetHeight()*scale;

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具。它会定时请求 JSON API，通过可配置模板提取数据，并显示在可拖动、始终置顶的悬浮窗中。默认配置展示 BTC 和 ETH 价格，但相同的监控项结构也可用于汇率、网站可用性、市场指标、构建状态、天气及其他 JSON 数据。
+PinPulse 是一款面向 Windows 的轻量级桌面数据监控工具。它会定时请求 JSON API，通过可配置模板提取数据，并显示在可拖动、始终置顶的悬浮窗中。默认配置展示 BTC 和 ETH 价格，但相同的监控项结构也可用于汇率、网站可用性、市场指标、构建状态、天气及其他 JSON 数据。
 
 ## 功能特点
 
@@ -13,7 +13,7 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 - 可拖动、始终置顶的悬浮窗；Windows 支持按内容调整尺寸，并可限制最大宽度和高度
 - 可配置字体、换行、背景颜色和透明背景
 - 支持中文和英文界面
-- Windows 和 macOS 均支持登录时启动
+- 支持登录时启动
 - Windows 提供可视化设置窗口，可编辑并测试监控项
 - Windows 可选显示 CPU、内存、GPU 使用率、已用内存/显存及温度，支持仅显示硬件指标
 
@@ -24,7 +24,7 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 环境要求：
 
 - 64 位 Windows 10 / 11
-- 构建时使用 [Zig 0.13.0](https://ziglang.org/download/0.13.0/)，可放在 `bin/tools/zig-windows-x86_64-0.13.0/`，也可通过 `-ZigPath` 指定，无需全局安装
+- 构建时使用 [Zig 0.13.0](https://ziglang.org/download/0.13.0/)，可加入 PATH、解压至 `%LOCALAPPDATA%\PinPulse\build-cache\tools\`，或通过 `-ZigPath` 指定可执行文件。原有 `bin/tools/` 位置仍可使用
 - 构建和运行设置程序及内置温度采集需要 .NET Framework 4.7.2 或更高版本
 - PowerShell；运行原生集成测试还需要 Python 3
 
@@ -32,15 +32,15 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 
 ```powershell
 .\build.ps1
-.\PinPulse.exe
+.\bin\app\PinPulse.exe
 ```
 
-分发时将构建输出中的程序、DLL、`sensors` 文件夹、`.exe.config` 和第三方声明放在同一目录：
+便携运行包位于 `bin/app/`。分发时请将两个程序、`sensors` 文件夹、`.exe.config` 和第三方声明放在同一目录：
 
 - `PinPulse.exe`：64 位 C++ / Win32 原生监控程序，使用 WinHTTP 请求、GDI+ 绘制和系统托盘，不驻留 CLR。
 - `PinPulse.Settings.exe`：WinForms 设置界面。启用内置温度时，同一个可执行文件也会作为后台采集进程运行。
 
-`bin/` 中的 Zig 工具链、旧构建及测试输出均不参与运行。原生监控进程本身不加载 .NET。首次构建会从 NuGet 下载固定版本的温度采集库。JSON 解析使用仓库内的 nlohmann/json 3.11.3，许可证位于 `native/vendor/`。
+首次构建会从 NuGet 下载固定版本的采集库到 `%LOCALAPPDATA%\PinPulse\build-cache\temperature-packages\`。不同检出目录可共用此缓存，便携运行包只写入运行所需的 DLL 和许可证。JSON 解析使用仓库内的 nlohmann/json 3.11.3，许可证位于 `native/vendor/`。
 
 原生进程仅在内容或样式变化时绘制，图片由缓存和窗口共享，网络请求在独立工作线程执行。退出会取消正在进行的请求。没有强制 GC 或裁剪工作集。
 
@@ -51,14 +51,16 @@ PinPulse 是一款面向 Windows 和 macOS 的轻量级桌面数据监控工具�
 .\tests\run-native.ps1
 .\tests\run.ps1
 .\tests\run.ps1 -Platform x64
-.\build.ps1 -Managed -Platform x86 -OutputPath .\bin\managed\PinPulse.exe
+.\build.ps1 -Managed -Platform x86
 ```
+
+托管版本默认输出到 `bin/managed-<平台>/`。每次测试在 `bin/tests/` 下使用独立目录，成功后自动清理，失败时保留现场。
 
 原生版本固定为 x64：Zig 0.13.0 的 x86 C++ 异常处理在本机测试中无法可靠工作。32 位仅保留为托管版本的构建选项。
 
 本机本地 HTTP 测试中，原生文字场景私有工作集约 2.96 MiB、私有提交约 3.87 MiB、总工作集约 20.52 MiB；16×16 PNG 场景分别约 2.98 / 3.89 / 20.71 MiB。它们是不同统计口径，不能互相替代，也不能代表包含真实 API、TLS 或大图片的日常占用。可运行 `tests/run-native.ps1` 重测。
 
-首次启动会在可执行文件旁创建 `config.json`。程序仅允许同时运行一个实例。
+首次启动会在可执行文件旁创建 `config.json`。如果旧版在仓库根目录运行，请先将原有的 `config.json` 复制到 `bin/app/`，再切换到新位置启动。程序仅允许同时运行一个实例。
 
 Windows 操作方式：
 
@@ -67,38 +69,16 @@ Windows 操作方式：
 - 右键单击系统托盘图标，可显示/隐藏窗口、立即刷新、打开设置、打开配置目录或退出。
 - 双击托盘图标可打开设置。
 - **通用**页用于设置语言、开机启动和默认刷新/超时。
-- **显示设置**页集中设置布局、最大宽度、字体和背景，右侧保持文字预览可见。未限制宽度时随内容调整；限制后超宽自动换行，高度随内容增长。从托盘打开设置时，预览读取主程序当前监控数据，并使用相同的 DPI 和排版规则；尚无读数或修改模板的项使用示例数据。布局与样式保存后应用到悬浮窗。
-- 布局可选**横向排列**、**每项一行**或**自定义分行**；项间分隔可直接选择空格、竖线或自定义文本。
+- **显示设置**页集中设置布局、最大宽度、字体和背景，右侧保持文字预览可见。未限制宽度时随内容调整，任务栏模式受任务栏可用宽高限制。从托盘打开设置时，预览读取主程序当前监控数据，并使用相同的 DPI 和排版规则；尚无读数或修改模板的项使用示例数据。布局与样式保存后应用到悬浮窗。
+- 布局可选**横向排列**、**每项一行**或**自定义分行**。横向排列超宽时以省略号截断，每项一行和自定义分行默认允许自动换行。项间分隔可直接选择空格、竖线或自定义文本。
 - 自定义分行中可拖动 API 项、硬件指标及时间/日期/数量字段。编辑区字段等大排列；普通分行显示按列统一宽度，预览与悬浮窗保持一致。所有字段均可“移除所选字段”，与启用状态无关；移除只影响显示，可通过“添加内容”恢复。删除行会合并内容，新启用且未主动移除的项自动追加。
 - 整体模板放在高级选项中，支持 Enter 和“插入换行”按钮；手动分行始终保留，自动换行优先在完整监控项之间发生。
 - **监控项**页用于新增、复制、排序、启用、测试和编辑数据源。
-- **硬件监控**页可分别勾选使用率、内存容量和温度，设置 1～60 秒采样间隔及温度数据源；保存后生效。
-
-### macOS
-
-环境要求：
-
-- macOS 11 或更高版本
-- 已安装带有 `swiftc` 的 Xcode Command Line Tools
-
-构建并运行：
-
-```bash
-bash macos/build.sh
-open dist/macos/PinPulse.app
-```
-
-脚本会生成 `dist/macos/PinPulse.app`。首次启动时，程序会创建：
-
-```text
-~/Library/Application Support/PinPulse/config.json
-```
-
-通过菜单栏图标或右键单击悬浮窗，可以刷新、显示/隐藏窗口、打开或重新加载配置、切换登录时启动以及退出。macOS 当前通过 JSON 文件配置，尚未移植 Windows 的可视化设置窗口。
+- **硬件监控**页可分别勾选使用率、内存容量和温度，并设置 1～60 秒采样间隔。保存后生效。
 
 ## 配置说明
 
-可从 [`config.example.json`](config.example.json) 开始修改。Windows 的有效配置位于 `PinPulse.exe` 旁；macOS 的有效配置位于上文所示的用户 Application Support 目录。
+可从 [`config.example.json`](config.example.json) 开始修改。PinPulse 的配置文件位于 `PinPulse.exe` 旁。
 
 ```json
 {
@@ -144,11 +124,11 @@ open dist/macos/PinPulse.app
 | `itemSeparator` | 各监控项结果之间的分隔文本；支持 `\n`、`\t` 转义 |
 | `displayRows` | Windows 文字分行布局，可省略；每行是字段引用数组，例如 `[["item:btc","item:eth"],["hardware:cpuUsage","time"]]` |
 | `displayExcludedFields` | Windows 主动移除的字段引用数组，例如 `["item:btc","hardware:gpuUsage"]`；切换布局或重新启用时仍保留移除结果 |
-| `startWithWindows` | 在两个平台上控制登录时启动；为兼容既有配置而保留了这个历史字段名 |
-| `windowMaxWidth` | Windows 最大宽度（像素）；`0` 表示随内容自动调整，达到上限后按换行设置换行或裁切 |
+| `startWithWindows` | 设为 `true` 时随 Windows 登录启动 |
+| `windowMaxWidth` | Windows 最大宽度（像素）；`0` 表示随内容自动调整，任务栏模式仍受可用空间限制 |
 | `windowMaxHeight` | 兼容手动配置的最大高度（像素）；`0` 表示自动高度，超出上限的内容会被裁切。通过 Windows 设置保存时重置为 `0` |
 | `windowFontFamily` / `windowFontSize` / `windowFontColor` / `windowFontBold` | 悬浮窗字体设置 |
-| `windowTextWrap` | 兼容手动配置的自动换行开关；关闭后仍保留主动分行。通过 Windows 设置保存时启用 |
+| `windowTextWrap` | Windows 的每项一行和自定义分行模式可用此开关控制自动换行，手动分行始终保留 |
 | `windowTextAlignment` | 文字对齐方式：`left` 左对齐、`center` 居中（默认）、`right` 右对齐 |
 | `windowBackgroundColor` | `#RRGGBB` 格式的背景颜色 |
 | `windowBackgroundTransparent` | 为 `true` 时使用透明背景 |
@@ -158,7 +138,7 @@ open dist/macos/PinPulse.app
 
 整体显示模板支持 `{items}`、`{count}`、`{date}` 和 `{time}`。日期格式为 `yyyy-MM-dd`，时间格式为 `HH:mm:ss`。
 
-`displayRows` 中 API 项使用 `item:<id>`，硬件指标使用 `hardware:<指标键>`，也支持 `time`、`date`、`count`。`itemSeparator` 用于行内分隔，`{items}` 接收所有行；无效/停用引用不产生空白行，未分配且未主动移除的启用项追加在末行之后。省略此字段时保持旧版拼接方式。图片仍显示在文字下方，macOS 暂不使用此布局字段。
+`displayRows` 中 API 项使用 `item:<id>`，硬件指标使用 `hardware:<指标键>`，也支持 `time`、`date`、`count`。`itemSeparator` 用于行内分隔，`{items}` 接收所有行；无效/停用引用不产生空白行，未分配且未主动移除的启用项追加在末行之后。省略此字段时保持旧版拼接方式。图片仍显示在文字下方。
 
 示例：
 
@@ -184,13 +164,13 @@ open dist/macos/PinPulse.app
 | `networkUpload` / `networkDownload` | 网络实时上行 / 下行速率；独立开关，默认关闭，以 B/s、K/s、M/s、G/s 简写显示，按 1024 换算 |
 | `cpuTemperature` / `gpuTemperature` / `memoryTemperature` | CPU、GPU、内存温度（°C） |
 | `refreshSeconds` | 硬件采样间隔，1～60 秒，默认 2 秒；不改变 API 项各自的请求间隔 |
-| `sensorUrl` | 留空或省略时使用内置采集。可填写已有 LibreHardwareMonitor Web 服务的 `/data.json` 地址 |
+| `sensorUrl` | 可在 `config.json` 中填写已有 LibreHardwareMonitor Web 服务的 `/data.json` 地址。留空或省略时使用内置采集 |
 
 CPU 和内存数据通过 Windows API 读取，GPU 使用率/显存通过 Windows 性能计数器读取，无需额外软件。CPU 使用率需要两次采样；GPU 使用率先汇总同一引擎的各进程，再取所有显卡中最忙的引擎，范围为 0～100%。Windows 原生版的硬件采样按自身间隔运行，独立于 API 监控项。
 
 上下行速率汇总 Windows `Network Interface` 性能计数器中的网络接口，按相邻采样间的字节变化计算，首次采样显示 `--`。这是实时传输速率，不是累计流量；使用硬件刷新间隔，无需温度数据源。多个网络接口同时工作时显示合计，包含系统公开的虚拟网络接口。
 
-在 **设置 → 硬件监控** 勾选想显示的温度并保存即可。内置采集使用随 PinPulse 分发的 LibreHardwareMonitor 库和便携 HAWK 驱动，无需单独下载程序或开启 Web 服务。读取 CPU 和内存温度需要以管理员身份运行 64 位 PinPulse，内存还需提供可读取的温度传感器。每类硬件取同类传感器的最高温度，读不到时显示 `--`。macOS 暂未接入硬件监控。
+在 **设置 → 硬件监控** 勾选想显示的温度并保存即可。内置采集使用随 PinPulse 分发的 LibreHardwareMonitor 库和便携 HAWK 驱动，无需单独下载程序或开启 Web 服务。使用内置采集读取 CPU 和内存温度时，请以管理员身份运行 64 位 PinPulse。内存还需提供可读取的温度传感器。GPU 温度可在普通权限下读取。每类硬件取同类传感器的最高温度，读不到时显示 `--`。
 
 旧配置中的默认地址 `http://127.0.0.1:8085/data.json` 只在内置采集缺少读数时使用。已有的自定义地址仍直接用于采集。外部接口支持 `RawValue` 数值及带 °C 的 `Value` 文本。[温度采集库及许可证](THIRD-PARTY-NOTICES.md)
 
@@ -246,12 +226,10 @@ Program / App Delegate
                                   │
                                   └── 单项模板 ──> 整体显示模板
                                                         │
-                                                        └── 悬浮窗 + 托盘/菜单栏
+                                                        └── 悬浮窗 + 系统托盘
 ```
 
 Windows 默认从 `native/WinMain.cpp` 启动，由原生应用协调悬浮窗、托盘与设置子进程。`native/Core.cpp` 负责配置、WinHTTP 请求、监控项缓存与模板渲染。调度线程按各监控项到期时间派发任务，并在结果返回后向 UI 发布快照。旧配置的结果会被丢弃。原有 C# 实现保留用于独立设置程序和托管回退版本。
-
-macOS 版本使用原生 Swift/AppKit 实现相同的数据流，由应用委托协调菜单栏、悬浮面板、配置存储、启动项管理和数据服务。
 
 ## 代码结构
 
@@ -259,7 +237,7 @@ macOS 版本使用原生 Swift/AppKit 实现相同的数据流，由应用委托
 PinPulse/
 ├── README.md                    英文文档
 ├── README.zh-CN.md              简体中文文档
-├── config.example.json          两个平台共用的配置示例
+├── config.example.json          配置示例
 ├── build.ps1                    Windows 原生程序与设置程序构建
 ├── build-managed.ps1            保留的托管版本构建
 ├── native/
@@ -277,16 +255,15 @@ PinPulse/
 │   ├── JsonTemplateRenderer.cs  JSON 路径求值和格式化
 │   ├── Localization.cs          Windows 中英文界面文本
 │   └── StartupManager.cs        Windows 启动文件夹快捷方式管理
-├── macos/
-│   ├── PinPulse.swift           AppKit UI、配置、网络、模板和本地化
-│   └── build.sh                 构建 macOS `.app` 包
-└── assets/                      应用图标源文件及生成结果
+├── assets/                      应用图标源文件及生成结果
+├── scripts/                     构建路径、依赖还原与版本清单
+├── tests/                       原生与托管回归测试、集成测试
+└── bin/                         本地构建产物与测试目录
 ```
 
 ## 兼容性说明
 
-- Windows 和 macOS 继续共用当前的 `items` 与 `window...` 配置结构。macOS Swift 代码和构建脚本未改动；本次在 Windows 上验证，尚未完成 Mac 实机构建或运行测试。
-- `tests/template-cases.json` 为原生与托管 Windows 实现共用的模板测试数据；macOS 尚未接入自动化测试。
+- `tests/template-cases.json` 为原生与托管实现共用的模板测试数据。
 - 原生模板覆盖现有 JSON 路径子集及常用数字格式（如 `0.00`、`#,##0.##`、`N2`、`F2`、`P2`、`E2`、`D5`），没有实现 .NET 的完整自定义数字格式语言。
 - HTTP(S) 重定向最多跟随 5 次，拒绝 HTTPS 降级；跨源重定向不会转发原请求的自定义请求头。
 - 为兼容旧版，仍可读取 `apiItems`、`jsonPath` 和 `taskbar...` 字段；保存时会写入当前字段。

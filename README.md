@@ -4,7 +4,7 @@ On Windows, **Display settings → Display mode → Fixed on taskbar** lets you 
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. It periodically requests JSON APIs and renders selected values in a draggable floating window. Although the default configuration shows BTC and ETH prices, the same item model can display exchange rates, website availability, market indicators, build status, weather, or other JSON data.
+PinPulse is a lightweight, always-on-top desktop monitor for Windows. It periodically requests JSON APIs and renders selected values in a draggable floating window. Although the default configuration shows BTC and ETH prices, the same item model can display exchange rates, website availability, market indicators, build status, weather, or other JSON data.
 
 ## Features
 
@@ -15,7 +15,7 @@ PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. 
 - Draggable, always-on-top window; Windows sizes to content with optional maximum width and height
 - Configurable font, wrapping, background color, and transparency
 - Chinese and English interface text
-- Start-at-login support on Windows and macOS
+- Start-at-login support
 - Native Windows settings window for editing and testing items
 - Optional Windows CPU/RAM/GPU usage, memory/VRAM usage and temperature display, including hardware-only configurations
 
@@ -26,7 +26,7 @@ PinPulse is a lightweight, always-on-top desktop monitor for Windows and macOS. 
 Requirements:
 
 - 64-bit Windows 10 / 11
-- [Zig 0.13.0](https://ziglang.org/download/0.13.0/) for compilation, either on PATH, under `bin/tools/zig-windows-x86_64-0.13.0/`, or supplied with `-ZigPath`
+- [Zig 0.13.0](https://ziglang.org/download/0.13.0/) for compilation. Add it to PATH, extract it under `%LOCALAPPDATA%\PinPulse\build-cache\tools\`, or supply its executable with `-ZigPath`. The old `bin/tools/` location also works.
 - .NET Framework 4.7.2 or later for building and running the settings helper and built-in temperature sampler
 - PowerShell; Python 3 is also required for native integration tests
 
@@ -34,15 +34,15 @@ Build and run from the repository root:
 
 ```powershell
 .\build.ps1
-.\PinPulse.exe
+.\bin\app\PinPulse.exe
 ```
 
-Distribute both executables together with the generated DLLs, `sensors` folder, `.exe.config` file, and third-party notices:
+The portable build is in `bin/app/`. Keep both executables together with the `sensors` folder, the `.exe.config` file, and the third-party notices:
 
 - `PinPulse.exe`: an x64 C++ / Win32 resident monitor using WinHTTP, GDI+, and the system tray.
 - `PinPulse.Settings.exe`: the WinForms settings UI. The same executable also runs as a background sensor worker when built-in temperature sampling is enabled.
 
-The native monitor itself does not load .NET. The Zig toolchain, old builds, and test output in `bin/` are build artifacts. The first build downloads the pinned sensor libraries from NuGet. The vendored nlohmann/json 3.11.3 license is in `native/vendor/`.
+The first build downloads pinned NuGet packages into `%LOCALAPPDATA%\PinPulse\build-cache\temperature-packages\`. Builds reuse this cache across checkouts and copy only the runtime DLLs and license files into the portable build. The vendored nlohmann/json 3.11.3 license is in `native/vendor/`.
 
 The native monitor redraws on content or style changes, shares decoded images between its cache and window, and cancels pending requests on exit. No forced garbage collection or working-set trimming is used.
 
@@ -51,12 +51,14 @@ The native monitor redraws on content or style changes, shares decoded images be
 .\tests\run-native.ps1
 .\tests\run.ps1
 .\tests\run.ps1 -Platform x64
-.\build.ps1 -Managed -Platform x86 -OutputPath .\bin\managed\PinPulse.exe
+.\build.ps1 -Managed -Platform x86
 ```
+
+Managed builds default to `bin/managed-<platform>/`. Test runs use their own directories under `bin/tests/` and remove them after a successful run. Failed runs keep their files for diagnosis.
 
 Native builds require x64: the Zig 0.13.0 x86 C++ exception path failed local testing. The managed fallback still supports x86.
 
-On first launch, `config.json` is created beside the executable. Only one instance can run at a time.
+On first launch, `config.json` is created beside the executable. If you previously ran a root-level build, copy its `config.json` to `bin/app/` before switching to the new executable. Only one instance can run at a time.
 
 Windows controls:
 
@@ -64,36 +66,14 @@ Windows controls:
 - Right-click the tray icon to show/hide the window, refresh, open Settings, open the config folder, or exit.
 - Double-click the tray icon to open Settings.
 - Use **General** for language, startup, and default refresh/timeout.
-- Use **Display** for layout, maximum width, typography, and background, with a persistent text preview on the right. Width follows content unless limited; text wraps at the limit and height grows with content. When opened from the tray, the preview uses the resident process's current readings, DPI, and matching layout rules; unavailable readings or edited templates use samples. Layout/style changes apply after saving.
-- Choose **Horizontal**, **One per line**, or **Custom rows**, with spaces, bars, or a custom separator. Drag fields to arrange them. Editor fields use equal-sized buttons; standard custom rows share column widths in both the preview and floating window. Any field can be removed regardless of its enabled state; removal affects display only, and Add content restores it. Deleting a row merges its fields. Newly enabled, unassigned fields are appended unless explicitly removed.
+- Use **Display** for layout, maximum width, typography, and background, with a persistent text preview on the right. Width follows content up to the configured limit or the available taskbar space. When opened from the tray, the preview uses the resident process's current readings, DPI, and matching layout rules; unavailable readings or edited templates use samples. Layout/style changes apply after saving.
+- Choose **Horizontal**, **One per line**, or **Custom rows**, with spaces, bars, or a custom separator. Horizontal text uses an ellipsis when it exceeds the width limit. The other two layouts wrap by default. Drag fields to arrange them. Editor fields use equal-sized buttons; standard custom rows share column widths in both the preview and floating window. Any field can be removed regardless of its enabled state; removal affects display only, and Add content restores it. Deleting a row merges its fields. Newly enabled, unassigned fields are appended unless explicitly removed.
 - Expand the advanced template editor to insert fields or press Enter for a line break. Explicit line breaks are always retained; automatic wrapping prefers boundaries between complete items.
 - Use **Monitor Items** to add, duplicate, reorder, enable, test, and edit data sources.
 
-### macOS
-
-Requirements:
-
-- macOS 11 or later
-- Xcode Command Line Tools with `swiftc`
-
-Build and run:
-
-```bash
-bash macos/build.sh
-open dist/macos/PinPulse.app
-```
-
-The build script creates `dist/macos/PinPulse.app`. On first launch, the app creates:
-
-```text
-~/Library/Application Support/PinPulse/config.json
-```
-
-Use the menu bar item or right-click the floating window to refresh, show/hide the window, open or reload the configuration, toggle start at login, or exit. macOS currently uses JSON configuration rather than the Windows settings dialog.
-
 ## Configuration
 
-Start with [`config.example.json`](config.example.json). Windows writes its active configuration beside `PinPulse.exe`; macOS stores it under the user Application Support directory shown above.
+Start with [`config.example.json`](config.example.json). PinPulse writes its active configuration beside `PinPulse.exe`.
 
 ```json
 {
@@ -139,11 +119,11 @@ Start with [`config.example.json`](config.example.json). Windows writes its acti
 | `itemSeparator` | Text placed between rendered items; `\n` and `\t` escapes are supported |
 | `displayRows` | Optional Windows text layout: arrays of field references, e.g. `[["item:btc","item:eth"],["hardware:cpuUsage","time"]]` |
 | `displayExcludedFields` | Explicitly removed Windows field references, e.g. `["item:btc","hardware:gpuUsage"]`; preserved across layout changes and re-enabling |
-| `startWithWindows` | Controls startup on both platforms; the historical key name is retained for schema compatibility |
-| `windowMaxWidth` | Windows maximum width in pixels; `0` follows content automatically. At the limit, text wraps or clips according to the wrapping setting |
+| `startWithWindows` | Starts PinPulse at Windows login when `true` |
+| `windowMaxWidth` | Windows maximum width in pixels; `0` follows content automatically within the available space in taskbar mode |
 | `windowMaxHeight` | Maximum height in pixels for manual configuration; `0` keeps automatic height. Content beyond the limit is clipped. Saving from Windows Settings resets this to `0` |
 | `windowFontFamily` / `windowFontSize` / `windowFontColor` / `windowFontBold` | Floating-window font settings |
-| `windowTextWrap` | Automatic wrapping switch for manual configuration; explicit line breaks are always retained. Saving from Windows Settings enables this |
+| `windowTextWrap` | Controls automatic wrapping in Windows One per line and Custom rows layouts. Explicit line breaks are always retained |
 | `windowTextAlignment` | Text alignment: `left`, `center` (default), or `right` |
 | `windowBackgroundColor` | Background color in `#RRGGBB` format |
 | `windowBackgroundTransparent` | Makes the window background transparent when `true` |
@@ -151,7 +131,7 @@ Start with [`config.example.json`](config.example.json). Windows writes its acti
 
 The combined display template supports `{items}`, `{count}`, `{date}`, and `{time}`. Dates use `yyyy-MM-dd`; times use `HH:mm:ss`.
 
-Row references use `item:<id>`, `hardware:<metric-key>`, `time`, `date`, or `count`. `itemSeparator` joins fields within each row, and `{items}` receives the combined rows. Missing/disabled references do not create blank lines; unassigned enabled items are appended on a final row unless explicitly removed. Without `displayRows`, the existing layout is preserved. Images continue to appear below the text; macOS does not yet use this field.
+Row references use `item:<id>`, `hardware:<metric-key>`, `time`, `date`, or `count`. `itemSeparator` joins fields within each row, and `{items}` receives the combined rows. Missing/disabled references do not create blank lines; unassigned enabled items are appended on a final row unless explicitly removed. Without `displayRows`, the existing layout is preserved. Images continue to appear below the text.
 
 Examples:
 
@@ -177,13 +157,13 @@ The `hardware` object accepts these fields; see [`config.example.json`](config.e
 | `networkUpload` / `networkDownload` | Independent upload / download rate switches, off by default; compact B/s, K/s, M/s or G/s units, using multiples of 1024 |
 | `cpuTemperature` / `gpuTemperature` / `memoryTemperature` | CPU, GPU and RAM temperatures (°C) |
 | `refreshSeconds` | Hardware sampling interval, 1–60 seconds; preserves each API item's request interval |
-| `sensorUrl` | Optional LibreHardwareMonitor `/data.json` URL. Leave blank or omit for built-in sampling |
+| `sensorUrl` | Optional LibreHardwareMonitor `/data.json` URL. Edit it in `config.json`. Leave blank or omit for built-in sampling |
 
 CPU and RAM use Windows APIs, while GPU utilization and VRAM use Windows performance counters. These metrics need no additional software. CPU utilization requires two samples. GPU utilization sums processes on each physical engine and reports the busiest engine across adapters, capped at 100%. The native Windows build samples hardware at its configured interval independently of API monitors.
 
 Network rates sum the interfaces exposed by Windows `Network Interface` performance counters, using byte changes between samples. The first sample shows `--`. These are transfer rates rather than cumulative totals, follow the hardware refresh interval, and need no temperature provider. Multiple active interfaces are combined, including virtual interfaces exposed by the system.
 
-In **Settings → Hardware monitoring**, select the temperature readings you want and save. PinPulse ships with the LibreHardwareMonitor library and portable HAWK driver. To read CPU and RAM temperatures, run 64-bit PinPulse as administrator. RAM temperatures also require a readable sensor. PinPulse shows the highest reading for each component type and displays `--` when a sensor is unavailable. Hardware monitoring is not yet implemented on macOS.
+In **Settings → Hardware monitoring**, select the temperature readings you want and save. PinPulse ships with the LibreHardwareMonitor library and portable HAWK driver. For built-in CPU and RAM temperature readings, run 64-bit PinPulse as administrator. RAM temperatures also require a readable sensor. GPU temperature can be read with standard user permissions. PinPulse shows the highest reading for each component type and displays `--` when a sensor is unavailable.
 
 Existing configurations with `http://127.0.0.1:8085/data.json` use it as a fallback for readings unavailable from the built-in source. Custom URLs remain the primary source and support numeric `RawValue` and Celsius `Value` text. [Sensor dependencies and licenses](THIRD-PARTY-NOTICES.md)
 
@@ -239,12 +219,10 @@ Program / App delegate
                                       │
                                       └── item templates ──> combined display template
                                                                   │
-                                                                  └── floating window + tray/menu bar
+                                                                  └── floating window + system tray
 ```
 
 Windows starts in `native/WinMain.cpp`, which coordinates the floating window, tray, and settings subprocess. `native/Core.cpp` owns configuration, WinHTTP requests, item caches, image decoding, and templates. The scheduler starts work as each item becomes due and publishes snapshots to the UI as results arrive. Results from superseded configurations are discarded. The C# implementation remains available for the settings helper and managed fallback.
-
-The macOS implementation follows the same data flow in native Swift/AppKit. Its app delegate coordinates the menu bar, floating panel, configuration store, startup manager, and monitor service.
 
 ## Repository structure
 
@@ -252,7 +230,7 @@ The macOS implementation follows the same data flow in native Swift/AppKit. Its 
 PinPulse/
 ├── README.md                    English documentation
 ├── README.zh-CN.md              Simplified Chinese documentation
-├── config.example.json          Shared configuration example
+├── config.example.json          Example configuration
 ├── native/                      Native Win32 monitor and vendored JSON library
 ├── build-managed.ps1            Managed fallback build
 ├── build.ps1                    Windows build script
@@ -265,15 +243,14 @@ PinPulse/
 │   ├── JsonTemplateRenderer.cs  JSON path evaluation and value formatting
 │   ├── Localization.cs          Chinese and English Windows strings
 │   └── StartupManager.cs        Windows Startup-folder shortcut management
-├── macos/
-│   ├── PinPulse.swift           AppKit UI, config, networking, templates, localization
-│   └── build.sh                 Builds the macOS `.app` bundle
-└── assets/                      Application icon sources and generated icons
+├── assets/                      Application icon sources and generated icons
+├── scripts/                     Build paths, dependency restore, and package versions
+├── tests/                       Native and managed regression and integration tests
+└── bin/                         Local application builds and test workspaces
 ```
 
 ## Compatibility notes
 
-- The Windows and macOS implementations share the current `items` and `window...` schema.
 - Older `apiItems`, `jsonPath`, and `taskbar...` keys are read for backward compatibility. Saved configuration uses the current keys.
 - Historical taskbar anchor/offset settings are ignored because the current UI is a free-floating window.
 - The default public endpoints are examples and may be subject to provider availability, rate limits, or schema changes.
@@ -286,6 +263,6 @@ For JSON such as `{"image":"https://example.com/chart.png"}`, use the item templ
 
 Text appears above images, which are stacked in item order and scaled down proportionally within the configured window limits (or screen working area when unset). Test Item includes an image preview. Responses are limited to 10 MB and individual images to 20 million pixels. Failed downloads or decoding retain the last successful result under the existing refresh policy.
 
-The macOS Swift implementation and build script are unchanged. Configuration remains shared, but this change has been validated on Windows only; a Mac build and device test are still required. `tests/template-cases.json` is shared by the native and managed Windows tests; macOS does not yet run those fixtures. HTTP redirects are bounded to five hops, HTTPS downgrades are refused, and custom request headers are not forwarded across origins.
+The native and managed tests both use `tests/template-cases.json`. HTTP redirects are bounded to five hops, HTTPS downgrades are refused, and custom request headers are not forwarded across origins.
 
 Native numeric formatting covers common decimal patterns and standard formats exercised by the shared fixtures; it does not implement the entire .NET custom numeric format language. Local HTTP text smoke testing measured approximately 2.96 MiB private working set, 3.87 MiB private commit, and 20.52 MiB total working set. These are distinct metrics; real APIs, TLS, and larger images can increase usage.

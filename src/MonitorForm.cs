@@ -282,7 +282,8 @@ namespace PinPulse
             displayColor = displayIsError ? Color.FromArgb(190, 30, 30) : ParseColor(config == null ? null : config.WindowFontColor, Color.Black);
             windowBackgroundColor = ParseColor(config.WindowBackgroundColor, Color.White);
             windowBackgroundTransparent = config.WindowBackgroundTransparent;
-            windowTextWrap = config.WindowTextWrap;
+            windowTextWrap = config.WindowTextWrap &&
+                (config.DisplayRows.Count > 0 || DisplayLayout.IsOneItemPerLine(AppConfig.DecodeTextEscapes(config.ItemSeparator)));
             ResizeToText();
             ApplyInitialWindowPosition();
             UpdateTaskbarPlacement();
@@ -629,7 +630,7 @@ namespace PinPulse
             int maxWidth = this.maxWidth, maxHeight = this.maxHeight;
             if (taskbarMode && !taskbarArea.IsEmpty)
             {
-                maxWidth = Math.Min(maxWidth > 0 ? maxWidth : 520, taskbarArea.Width);
+                maxWidth = maxWidth > 0 ? Math.Min(maxWidth, taskbarArea.Width) : taskbarArea.Width;
                 maxHeight = Math.Min(maxHeight > 0 ? maxHeight : taskbarArea.Height, taskbarArea.Height);
             }
             int targetWidth;
@@ -752,7 +753,8 @@ namespace PinPulse
                             Math.Max(1, Width - Padding.Horizontal),
                             Math.Max(1, displayImages.Count > 0 ? textHeight : Height - Padding.Vertical));
                         if (displayImages.Count == 0 || textHeight > 0)
-                            measuredText.Draw(graphics, Font, brush, rect, config.WindowTextAlignment, windowTextWrap, windowTextWrap && maxHeight > 0);
+                            measuredText.Draw(graphics, Font, brush, rect, config.WindowTextAlignment, windowTextWrap,
+                                measuredText.NaturalHeight > Height || (windowTextWrap && (maxHeight > 0 || taskbarMode)));
                     }
                 }
 

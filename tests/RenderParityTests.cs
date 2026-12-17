@@ -124,7 +124,7 @@ namespace PinPulse
                     {
                         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                         DisplayTextLayout layout = DisplayTextLayout.Measure(graphics, font, preview.Content, values,
-                            AppConfig.DecodeTextEscapes(config.ItemSeparator), snapshot.DpiScale, config.TaskbarMaxWidth, config.WindowMaxHeight, config.WindowTextWrap, config.WindowTextAlignment, resolvedRows);
+                            preview.Separator, snapshot.DpiScale, preview.MaxWidth, preview.MaxHeight, preview.Wrap, preview.Alignment, resolvedRows);
                         if (layout.Width != actual.Right-actual.Left || layout.Height != actual.Bottom-actual.Top)
                             throw new Exception("Actual floating window " + (actual.Right-actual.Left) + "x" + (actual.Bottom-actual.Top) +
                                 " differs from preview " + layout.Width + "x" + layout.Height);

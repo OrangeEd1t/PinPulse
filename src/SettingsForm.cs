@@ -56,7 +56,6 @@ namespace PinPulse
         private readonly List<Button> navigationButtons = new List<Button>();
         private readonly Dictionary<string, CheckBox> hardwareCheckBoxes = new Dictionary<string, CheckBox>();
         private readonly NumericUpDown hardwareRefreshNumeric;
-        private readonly TextBox hardwareSensorUrlTextBox;
         private Label pageTitle, pageDescription;
         private GroupBox windowSizeGroup;
         private GroupBox windowAppearanceGroup;
@@ -117,26 +116,22 @@ namespace PinPulse
             Panel itemsTab = AddSettingsPage("MonitorItems");
             Panel hardwareTab = AddSettingsPage("HardwareSettings");
 
-            GroupBox hardwareGroup = AddGroup(hardwareTab, Localization.Text(config, "HardwareMetrics"), 14, 4, 710, 244);
+            GroupBox hardwareGroup = AddGroup(hardwareTab, Localization.Text(config, "HardwareMetrics"), 14, 4, 710, 286);
+            AddHint(hardwareGroup, Localization.Text(config, "HardwareTemperatureHint"), 14, 32, 808);
             for (int i = 0; i < HardwareConfig.Metrics.Length; i++)
             {
                 string key = HardwareConfig.Metrics[i];
                 CheckBox checkBox = new SettingsToggle();
-                checkBox.SetBounds(20 + (i / 5) * 410, 36 + (i % 5) * 38, 390, 28);
+                checkBox.SetBounds(20 + (i / 5) * 410, 78 + (i % 5) * 38, 390, 28);
                 checkBox.Text = Localization.Text(config, "Hardware_" + key);
                 checkBox.Checked = config.Hardware.IsEnabled(key);
                 hardwareGroup.Controls.Add(checkBox);
                 hardwareCheckBoxes.Add(key, checkBox);
             }
-            GroupBox hardwareTiming = AddGroup(hardwareTab, Localization.Text(config, "HardwareRefresh"), 14, 260, 710, 86);
+            GroupBox hardwareTiming = AddGroup(hardwareTab, Localization.Text(config, "HardwareRefresh"), 14, 302, 710, 86);
             hardwareRefreshNumeric = AddNumeric(hardwareTiming, 180, 36, 1, 60, config.Hardware.RefreshSeconds);
             AddInputLabel(hardwareTiming, Localization.Text(config, "RefreshSeconds"), 14, 150, hardwareRefreshNumeric);
             AddUnitLabel(hardwareTiming, Localization.Text(config, "UnitSeconds"), hardwareRefreshNumeric);
-            GroupBox hardwareSensors = AddGroup(hardwareTab, Localization.Text(config, "HardwareSensors"), 14, 358, 710, 160);
-            hardwareSensorUrlTextBox = AddTextBox(hardwareSensors, 180, 36, 500, config.Hardware.SensorUrl);
-            AddInputLabel(hardwareSensors, Localization.Text(config, "HardwareSensorUrl"), 14, 150, hardwareSensorUrlTextBox);
-            Label sensorHint = AddHint(hardwareSensors, Localization.Text(config, "HardwareSensorHint"), 14, 84, 680);
-            sensorHint.AutoSize = false; sensorHint.Height = 70;
             foreach (CheckBox checkBox in hardwareCheckBoxes.Values) checkBox.CheckedChanged += delegate { UpdateDisplayTemplateUi(); };
 
             GroupBox basicGroup = AddGroup(generalTab, Localization.Text(config, "BasicSettings"), 14, 4, 710, 86);
@@ -379,19 +374,6 @@ namespace PinPulse
                 return;
             }
 
-            if (hardwareConfig.SensorUrl.Length > 0 &&
-                (hardwareConfig.IsEnabled("cpuTemperature") || hardwareConfig.IsEnabled("memoryTemperature") || hardwareConfig.IsEnabled("gpuTemperature")))
-            {
-                Uri sensorUri;
-                if (!Uri.TryCreate(hardwareConfig.SensorUrl, UriKind.Absolute, out sensorUri) ||
-                    (sensorUri.Scheme != Uri.UriSchemeHttp && sensorUri.Scheme != Uri.UriSchemeHttps))
-                {
-                    SelectSettingsPage(4);
-                    MessageBox.Show(this, Localization.Text(Config, "HardwareSensorUrlInvalid"), "PinPulse", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    hardwareSensorUrlTextBox.Focus(); DialogResult = DialogResult.None; return;
-                }
-            }
-
             Color selectedColor;
             TextBox invalidColorInput = !TryParseColorHex(windowFontColorTextBox.Text, out selectedColor)
                 ? windowFontColorTextBox
@@ -432,7 +414,6 @@ namespace PinPulse
             Config.TaskbarFontBold = taskbarFontBoldCheckBox.Checked;
             Config.WindowTextAlignment = SelectedTextAlignment();
             Config.WindowFontColor = AppConfig.NormalizeColorHex(windowFontColorTextBox.Text, "#000000");
-            Config.WindowTextWrap = true;
             Config.WindowBackgroundColor = GetSelectedBackgroundColor();
             Config.WindowBackgroundTransparent = windowBackgroundTransparentCheckBox.Checked;
             Config.Items = CloneItems(editingItems);
@@ -462,7 +443,7 @@ namespace PinPulse
         {
             HardwareConfig result = new HardwareConfig();
             result.RefreshSeconds = Convert.ToInt32(hardwareRefreshNumeric.Value);
-            result.SensorUrl = hardwareSensorUrlTextBox.Text.Trim();
+            result.SensorUrl = Config.Hardware.SensorUrl;
             foreach (var pair in hardwareCheckBoxes) result.MetricsEnabled[pair.Key] = pair.Value.Checked;
             return result;
         }

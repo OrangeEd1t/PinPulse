@@ -555,7 +555,7 @@ TextLayout MeasureDisplayGrid(Gdiplus::Graphics& graphics, Gdiplus::Font& font, 
     float naturalWidth = columns ? (columns-1)*gap : 0;
     for (float width : widths) naturalWidth += width;
     result.width = std::max(static_cast<int>(80*dpi),static_cast<int>(std::ceil(naturalWidth + 28*dpi)));
-    if (maxWidth > 0) result.width = std::min(result.width,std::max(80,maxWidth));
+    if (maxWidth > 0) result.width = std::min(result.width,maxWidth);
     result.areaWidth = std::max(1.0f,result.width-20*dpi);
     if (wrap) for (auto& width : widths) width = std::min(width,result.areaWidth);
     std::vector<size_t> starts{0}; size_t groupStart = 0; float groupWidth = 0;
@@ -611,7 +611,7 @@ TextLayout MeasureDisplayText(Gdiplus::Graphics& graphics, Gdiplus::Font& font, 
     graphics.MeasureString(text.c_str(),static_cast<int>(text.size()),&font,PointF(0,0),&single,&bounds);
     TextLayout result;
     result.width = std::max(static_cast<int>(80*dpi),static_cast<int>(std::ceil(bounds.Width + 28*dpi)));
-    if (maxWidth > 0) result.width = std::min(result.width,std::max(80,maxWidth));
+    if (maxWidth > 0) result.width = std::min(result.width,maxWidth);
     float available = std::max(1.0f,result.width - 20*dpi);
     result.areaWidth = available;
     result.text = wrap ? WrapDisplayText(text,items,separator,available,[&](const std::wstring& value) {
@@ -655,6 +655,14 @@ bool IsDisplayFieldExcluded(const Json& config, const std::string& key) {
         if (field.is_string() && Lower(field.get<std::string>()) == normalized) return true;
     return false;
 }
+bool HasDisplayRows(const Json& config) {
+    auto rows = config.find("displayRows");
+    return rows != config.end() && rows->is_array() && !rows->empty();
+}
+bool ShouldWrapDisplay(const Json& config, const std::string& separator) {
+    return Bool(config,"windowTextWrap",Bool(config,"taskbarTextWrap",true)) &&
+        (HasDisplayRows(config) || separator == "\n" || separator == "\r\n");
+}
 std::string RenderDisplay(const Json& config, const std::vector<std::string>& allKeys, const std::vector<std::string>& allParts,
     std::vector<std::vector<std::string>>* resolvedRows) {
     if (resolvedRows) resolvedRows->clear();
@@ -674,7 +682,7 @@ std::string RenderDisplay(const Json& config, const std::vector<std::string>& al
     std::snprintf(date,sizeof(date),"%04d-%02d-%02d",time.wYear,time.wMonth,time.wDay);
     std::snprintf(clock,sizeof(clock),"%02d:%02d:%02d",time.wHour,time.wMinute,time.wSecond);
     std::string joined = join(parts,separator);
-    if (config.contains("displayRows") && config["displayRows"].is_array() && !config["displayRows"].empty()) {
+    if (HasDisplayRows(config)) {
         std::map<std::string,std::string> fields{{"date",date},{"time",clock},{"count",std::to_string(parts.size())}};
         for (size_t i = 0; i < keys.size(); ++i) fields[Lower(keys[i])] = parts[i];
         std::set<std::string> used; std::vector<std::string> lines;

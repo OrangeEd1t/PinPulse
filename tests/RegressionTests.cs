@@ -616,6 +616,14 @@ namespace PinPulse
                     "row toolbar contains only add row; removal belongs to individual fields");
                 Check(((Label)Field(settings, "rowEditingHint")).Text == "拖动调整位置", "row hint uses requested concise wording");
                 var preview = (DisplayPreviewControl)Field(settings, "styledPreview");
+                Check(preview.Wrap, "custom rows can wrap at the width limit");
+                var windowMode = (ComboBox)Field(settings, "windowDisplayModeComboBox");
+                Rectangle taskbar = TaskbarPlacement.AvailableArea();
+                windowMode.SelectedIndex = 1;
+                if (!taskbar.IsEmpty)
+                    Check(preview.MaxWidth == taskbar.Width && preview.MaxHeight == taskbar.Height, "taskbar preview uses the actual available width and height");
+                windowMode.SelectedIndex = 0;
+                Check(preview.MaxWidth == 0 && preview.MaxHeight == 0, "floating preview is free of taskbar dimensions");
                 ComboBox alignment = (ComboBox)Field(settings, "textAlignmentComboBox");
                 alignment.SelectedIndex = 0;
                 Check(preview.Alignment == "left", "left alignment updates preview immediately");
@@ -658,8 +666,10 @@ namespace PinPulse
                 Check(editing.Count == 1 && editing[0].Contains("item:btc"), "deleting a row preserves data fields");
                 Invoke(settings, "SetLayoutMode", 1);
                 Check((string)Invoke(settings, "SelectedItemSeparator") == "\n", "one per line preset uses real newline");
+                Check(preview.Wrap && preview.Content.Contains("\nCPU --\n"), "one per line preview keeps its explicit item breaks");
                 Check(((System.Collections.Generic.List<System.Collections.Generic.List<string>>)Invoke(settings, "SelectedDisplayRows")).Count == 0, "preset does not retain active custom row configuration");
                 Invoke(settings, "SetLayoutMode", 0);
+                Check(!preview.Wrap && !preview.Content.Contains("\n"), "horizontal preview disables automatic wrapping at the selected width");
                 using (Bitmap image = new Bitmap(settings.ClientSize.Width, settings.ClientSize.Height))
                 {
                     settings.DrawToBitmap(image, settings.ClientRectangle);
@@ -798,11 +808,11 @@ namespace PinPulse
             try
             {
                 config.Hardware.MetricsEnabled["networkUpload"] = true;
+                config.Hardware.SensorUrl = "http://127.0.0.1:12345/data.json";
                 config.Save(directory); AppConfig loaded = AppConfig.Load(directory);
                 Check(loaded.Items.Count == 0 && loaded.Hardware.IsEnabled("cpuTemperature") && !loaded.Hardware.IsEnabled("gpuUsage"), "hardware-only config roundtrip");
                 Check(loaded.Hardware.IsEnabled("networkUpload") && !loaded.Hardware.IsEnabled("networkDownload"), "network display selection roundtrip");
                 loaded.Language = "zh-CN";
-                loaded.Hardware.SensorUrl = new HardwareConfig().SensorUrl;
                 using (SettingsForm settings = new SettingsForm(loaded))
                 {
                     var boxes = (System.Collections.Generic.Dictionary<string, CheckBox>)Field(settings, "hardwareCheckBoxes");
@@ -810,7 +820,7 @@ namespace PinPulse
                     boxes["gpuUsage"].Checked = true;
                     var read = typeof(SettingsForm).GetMethod("ReadHardwareConfig", BindingFlags.NonPublic | BindingFlags.Instance);
                     var edited = (HardwareConfig)read.Invoke(settings, null);
-                    Check(edited.IsEnabled("gpuUsage") && edited.SensorUrl.Length == 0, "hardware settings capture selection with built-in temperature source");
+                    Check(edited.IsEnabled("gpuUsage") && edited.SensorUrl == config.Hardware.SensorUrl, "hardware settings retain a custom temperature source from config.json");
                     typeof(SettingsForm).GetMethod("SelectSettingsPage", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(settings, new object[] { 4 });
                     settings.Show(); Application.DoEvents();
                     using (Bitmap bitmap = new Bitmap(settings.Width, settings.Height))

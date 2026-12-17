@@ -2,6 +2,10 @@ config.json
 debug.log
 *.log
 *.exe
+/PinPulse.exe.config
+/PinPulse.Settings.exe.config
+/sensors/
+/HAWK.sys
 bin/
 obj/
 .vs/

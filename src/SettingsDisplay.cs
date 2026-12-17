@@ -43,8 +43,7 @@ namespace PinPulse
         {
             foreach (List<string> row in Config.DisplayRows) editingRows.Add(new List<string>(row));
             foreach (string key in Config.DisplayExcludedFields) excludedLayoutFields.Add(key);
-            layoutMode = editingRows.Count > 0 ? 2 : (AppConfig.DecodeTextEscapes(Config.ItemSeparator) == "\n" ||
-                AppConfig.DecodeTextEscapes(Config.ItemSeparator) == "\r\n" ? 1 : 0);
+            layoutMode = editingRows.Count > 0 ? 2 : DisplayLayout.IsOneItemPerLine(AppConfig.DecodeTextEscapes(Config.ItemSeparator)) ? 1 : 0;
             if (layoutMode == 2) EnsureRowItemIds();
             DisplayScrollViewport editorViewport = new DisplayScrollViewport();
             editorViewport.SetBounds(8, 0, 522, 532);
@@ -56,6 +55,7 @@ namespace PinPulse
             windowDisplayModeComboBox.SetBounds(14, 36, 466, 24);
             windowDisplayModeComboBox.Items.AddRange(new object[] { D("WindowModeFloating"), D("WindowModeTaskbar") });
             windowDisplayModeComboBox.SelectedIndex = Config.WindowDisplayMode == "taskbar" ? 1 : 0;
+            windowDisplayModeComboBox.SelectedIndexChanged += delegate { UpdateStyledPreview(); };
             displayModeGroup.Controls.Add(windowDisplayModeComboBox);
             AddHint(displayModeGroup, D("WindowDisplayModeHint"), 14, 78, 466).Height = 52;
             displayGroup = AddGroup(displayEditorScroll, D("LayoutTitle"), 6, 4, 498, 280);
@@ -360,11 +360,13 @@ namespace PinPulse
                     values[i] = value;
                 }
             }
-            styledPreview.Content = values.Count == 0 && excludedLayoutFields.Count == 0 ? "--" : DisplayLayout.Render(GetDisplayTemplate(), SelectedItemSeparator(),
-                SelectedDisplayRows(), keys, values, DateTime.Now, null, styledPreview.GridRows);
+            List<List<string>> rows = SelectedDisplayRows();
+            string separator = SelectedItemSeparator();
+            styledPreview.Content = values.Count == 0 && excludedLayoutFields.Count == 0 ? "--" : DisplayLayout.Render(GetDisplayTemplate(), separator,
+                rows, keys, values, DateTime.Now, null, styledPreview.GridRows);
             if (values.Count == 0 && excludedLayoutFields.Count == 0) styledPreview.GridRows.Clear();
             styledPreview.WrapItems.Clear(); styledPreview.WrapItems.AddRange(values);
-            styledPreview.Separator = AppConfig.DecodeTextEscapes(SelectedItemSeparator());
+            styledPreview.Separator = AppConfig.DecodeTextEscapes(separator);
             styledPreview.FontFamilyName = GetSelectedFontFamily();
             styledPreview.Points = (float)taskbarFontSizeNumeric.Value;
             styledPreview.Bold = taskbarFontBoldCheckBox.Checked;
@@ -375,7 +377,16 @@ namespace PinPulse
             styledPreview.TransparentBackground = windowBackgroundTransparentCheckBox.Checked;
             styledPreview.MaxWidth = windowLimitWidthCheckBox.Checked ? (int)windowMaxWidthNumeric.Value : 0;
             styledPreview.MaxHeight = 0;
-            styledPreview.Wrap = true;
+            if (windowDisplayModeComboBox.SelectedIndex == 1)
+            {
+                Rectangle area = TaskbarPlacement.AvailableArea();
+                if (!area.IsEmpty)
+                {
+                    styledPreview.MaxWidth = styledPreview.MaxWidth > 0 ? Math.Min(styledPreview.MaxWidth, area.Width) : area.Width;
+                    styledPreview.MaxHeight = area.Height;
+                }
+            }
+            styledPreview.Wrap = Config.WindowTextWrap && (rows.Count > 0 || DisplayLayout.IsOneItemPerLine(styledPreview.Separator));
             styledPreview.LayoutDpiScale = snapshot == null ? layoutScale : snapshot.DpiScale;
             styledPreview.Invalidate();
         }

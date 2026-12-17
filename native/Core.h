@@ -35,6 +35,7 @@ bool HardwareEnabled(const Json& config);
 // Returns only recognized temperature sensors, in Celsius; absent sensors stay absent.
 Json ParseTemperatures(const Json& tree);
 std::string FormatNetworkRate(double bytesPerSecond);
+bool ShouldWrapDisplay(const Json& config, const std::string& separator);
 std::string RenderDisplay(const Json& config, const std::vector<std::string>& keys, const std::vector<std::string>& values,
     std::vector<std::vector<std::string>>* resolvedRows = nullptr);
 std::wstring WrapDisplayText(const std::wstring& text, const std::vector<std::string>& items,

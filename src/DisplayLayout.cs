@@ -7,6 +7,11 @@ namespace PinPulse
     // References use stable item IDs, independent of names and source-list order.
     internal static class DisplayLayout
     {
+        internal static bool IsOneItemPerLine(string separator)
+        {
+            return separator == "\n" || separator == "\r\n";
+        }
+
         internal static string WrapItems(string text, IList<string> items, string separator, float width, Func<string, float> measure)
         {
             if (items.Count == 0 || width <= 0) return text;

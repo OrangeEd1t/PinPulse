@@ -8,8 +8,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$out = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) } else { Join-Path $root "PinPulse.exe" }
+$root = $PSScriptRoot
+$out = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) } else { Join-Path $root "bin\managed-$Platform\PinPulse.exe" }
 $icon = Join-Path $root 'assets\PinPulse.ico'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
@@ -21,7 +21,7 @@ if (!(Test-Path -LiteralPath $outputDirectory)) {
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 }
 
-$sensorReference = & (Join-Path $root 'restore-temperature-libraries.ps1') -Platform $Platform -OutputDirectory $outputDirectory -Executable $out
+$sensorReference = & (Join-Path $root 'scripts\restore-temperature-libraries.ps1') -Platform $Platform -OutputDirectory $outputDirectory -Executable $out
 $sources = (Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.cs' | Sort-Object Name).FullName
 $options = @('/target:winexe')
 if ($TestSource) {
